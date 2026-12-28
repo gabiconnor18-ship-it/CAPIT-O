@@ -2,8 +2,8 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
-import { INITIAL_PRODUCTS } from "./types";
-import type { Product, Order } from "./types";
+import { INITIAL_PRODUCTS } from "./types.js";
+import type { Product, Order } from "./types.js";
 
 // Initialize Supabase Client if credentials exist
 const supabaseUrl = process.env.SUPABASE_URL || "";

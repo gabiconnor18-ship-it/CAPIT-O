@@ -4,6 +4,6 @@
  * Express como handler padrão. Sem `listen` aqui — quem escuta porta é
  * só o server.ts em dev local/Docker.
  */
-import app from "../backend/app";
+import app from "../backend/app.js";
 
 export default app;

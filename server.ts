@@ -11,7 +11,7 @@
 import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
-import app from "./backend/app";
+import app from "./backend/app.js";
 
 export default app;
 

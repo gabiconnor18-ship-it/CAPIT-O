@@ -16,7 +16,7 @@ import {
   MERCADO_PAGO_ACCESS_TOKEN,
   MERCADO_PAGO_NOTIFICATION_URL,
   MERCADO_PAGO_WEBHOOK_SECRET,
-} from "./env";
+} from "./env.js";
 
 const MP_API = "https://api.mercadopago.com";
 

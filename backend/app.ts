@@ -24,12 +24,12 @@ import {
   SUPABASE_SERVICE_ROLE_KEY,
   isSupabaseAuthConfigured,
   isMercadoPagoPixConfigured,
-} from "./env";
+} from "./env.js";
 import {
   createPixCharge,
   fetchPayment,
   verifyWebhookSignature,
-} from "./mercadoPago";
+} from "./mercadoPago.js";
 import express, {
   type NextFunction,
   type Request,
@@ -38,8 +38,8 @@ import express, {
 import crypto from "crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { GoogleGenAI } from "@google/genai";
-import * as db from "../src/dbService";
-import type { Coupon, Order, Product } from "../src/types";
+import * as db from "../src/dbService.js";
+import type { Coupon, Order, Product } from "../src/types.js";
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace

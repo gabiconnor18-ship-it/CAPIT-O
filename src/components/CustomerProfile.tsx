@@ -4,11 +4,11 @@ import { Order } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
 import { User, MapPin, History, Gift, Award, Settings, CheckCircle2, Truck, ChevronRight, X, Clock, HelpCircle, Save, FileText } from 'lucide-react';
 
-export const CustomerProfile: React.FC = () => {
+export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'settings' | 'admin' }> = ({ initialTab = 'history' }) => {
   const { user, orders, updateUserProfile, logoutCustomer, whatsappNumber, whatsappMessage, isAdmin, confirmPixPayment, updateOrderStatus, coupons, addCoupon, toggleCouponStatus, deleteCoupon } = useApp();
   
   // Tab control: 'history' | 'loyalty' | 'settings' | 'admin'
-  const [activeTab, setActiveTab] = useState<'history' | 'loyalty' | 'settings' | 'admin'>('history');
+  const [activeTab, setActiveTab] = useState<'history' | 'loyalty' | 'settings' | 'admin'>(initialTab);
   
   // Tracking modal target
   const [trackingOrder, setTrackingOrder] = useState<Order | null>(null);

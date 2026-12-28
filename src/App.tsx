@@ -10,7 +10,7 @@ import { Product } from './types';
 import { 
   Smartphone, Monitor, ShieldCheck, UserCheck, LogIn, Lock, 
   HelpCircle, MessageCircle, ShoppingBag, Sparkles, AlertCircle, Gift,
-  X, Mail, User
+  X, Mail, User, Eye, EyeOff
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -53,6 +53,30 @@ function AppContent() {
   const [authError, setAuthError] = useState("");
   const [authInfo, setAuthInfo] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
+  // Acesso separado: cliente (entrar/cadastrar) x administração (só login admin)
+  const [authAudience, setAuthAudience] = useState<'customer' | 'admin'>('customer');
+  const [showPassword, setShowPassword] = useState(false);
+  const [profileInitialTab, setProfileInitialTab] = useState<'history' | 'admin'>('history');
+
+  const isAdminAccess = authAudience === 'admin';
+  // Contraste garantido nos dois temas (fundo e texto sempre opostos).
+  const authInputClass = "auth-input w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 pl-10 pr-4 py-2 rounded-2xl text-sm font-medium text-gray-900 dark:text-gray-50 placeholder:text-gray-500 dark:placeholder:text-gray-400 caret-blue-700 dark:caret-amber-300 outline-none focus:ring-2 focus:ring-blue-500/30 dark:focus:ring-amber-400/40 focus:border-blue-500 dark:focus:border-amber-400 transition-all";
+  const authLabelClass = "text-[10px] uppercase font-extrabold text-gray-600 dark:text-gray-300 tracking-wider";
+
+  const closeAuthModal = () => {
+    setShowLoginModal(false);
+    setShowPassword(false);
+    setAuthError("");
+    setAuthInfo("");
+  };
+
+  const switchAuthAudience = (audience: 'customer' | 'admin') => {
+    setAuthAudience(audience);
+    setAuthMode('login');
+    setShowPassword(false);
+    setAuthError("");
+    setAuthInfo("");
+  };
 
   // LGPD Consent state
   const [lgpdAccepted, setLgpdAccepted] = useState(() => {
@@ -97,8 +121,19 @@ function AppContent() {
     }
     setAuthBusy(true);
     try {
-      if (authMode === 'login') {
+      if (isAdminAccess) {
+        const result = await loginCustomer(authEmail.trim(), authPassword);
+        if (!result.isAdmin) {
+          await logoutCustomer();
+          setAuthPassword("");
+          setAuthError("Esta conta não tem acesso de administração.");
+          return;
+        }
+        setProfileInitialTab('admin');
+        setCustomerScreen('profile');
+      } else if (authMode === 'login') {
         await loginCustomer(authEmail.trim(), authPassword);
+        setProfileInitialTab('history');
       } else {
         if (!authName.trim()) {
           setAuthError("Nome, e-mail e senha são obrigatórios.");
@@ -111,7 +146,7 @@ function AppContent() {
           return;
         }
       }
-      setShowLoginModal(false);
+      closeAuthModal();
       setAuthEmail("");
       setAuthPassword("");
       setAuthName("");
@@ -186,7 +221,7 @@ function AppContent() {
                     />
                   )}
                   {customerScreen === 'profile' && (
-                    <CustomerProfile />
+                    <CustomerProfile key={profileInitialTab} initialTab={profileInitialTab} />
                   )}
                 </div>
               </div>
@@ -239,27 +274,55 @@ function AppContent() {
       <AnimatePresence>
         {showLoginModal && (
           <div className="fixed inset-0 z-55 overflow-y-auto flex items-center justify-center p-3 bg-black/60 backdrop-blur-md">
-            <div className="fixed inset-0 transition-opacity bg-slate-900/40" onClick={() => setShowLoginModal(false)} />
+            <div className="fixed inset-0 transition-opacity bg-slate-900/40" onClick={closeAuthModal} />
             
             <motion.div 
               initial={{ opacity: 0, scale: 0.93, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.93, y: 20 }}
-              className="bg-white dark:bg-gray-900 w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden border border-gray-150 dark:border-gray-850 p-6 space-y-4 relative text-center"
+              className={`w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden border p-6 space-y-4 relative text-center ${isAdminAccess ? 'bg-amber-50 dark:bg-gray-950 border-amber-300 dark:border-amber-500/50' : 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700'}`}
             >
               {/* Close Button */}
               <button 
-                onClick={() => setShowLoginModal(false)}
-                className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors p-1 rounded-full hover:bg-gray-100 dark:hover:bg-gray-850 cursor-pointer z-10"
+                onClick={closeAuthModal}
+                className="absolute top-4 right-4 text-gray-500 hover:text-gray-700 dark:text-gray-300 dark:hover:text-white transition-colors p-1 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 cursor-pointer z-10"
                 id="close-auth-modal"
                 aria-label="Fechar"
               >
                 <X className="w-4 h-4" />
               </button>
 
+              {/* Escolha do tipo de acesso: cliente x administração */}
+              <div className="grid grid-cols-2 p-1 bg-gray-100 dark:bg-gray-800 rounded-2xl text-xs font-bold gap-1" role="tablist" aria-label="Tipo de acesso">
+                <button
+                  type="button"
+                  onClick={() => switchAuthAudience('customer')}
+                  className={`py-2 rounded-xl transition-all cursor-pointer text-center flex items-center justify-center gap-1.5 ${
+                    !isAdminAccess
+                      ? 'bg-white dark:bg-gray-700 text-blue-700 dark:text-white shadow-xs'
+                      : 'text-gray-600 hover:text-gray-800 dark:text-gray-300 dark:hover:text-white'
+                  }`}
+                >
+                  <User className="w-3.5 h-3.5" /> Cliente
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchAuthAudience('admin')}
+                  className={`py-2 rounded-xl transition-all cursor-pointer text-center flex items-center justify-center gap-1.5 ${
+                    isAdminAccess
+                      ? 'bg-amber-400 text-slate-900 shadow-xs'
+                      : 'text-gray-600 hover:text-gray-800 dark:text-gray-300 dark:hover:text-white'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" /> Administração
+                </button>
+              </div>
+
               <div className="space-y-2">
-                <div className="mx-auto w-12 h-12 bg-blue-50 dark:bg-blue-950/40 rounded-full flex items-center justify-center border border-blue-100 dark:border-blue-900/40">
-                  {authMode === 'login' ? (
+                <div className={`mx-auto w-12 h-12 rounded-full flex items-center justify-center border ${isAdminAccess ? 'bg-amber-100 dark:bg-amber-950/60 border-amber-300 dark:border-amber-500/50' : 'bg-blue-50 dark:bg-blue-950/40 border-blue-100 dark:border-blue-900/40'}`}>
+                  {isAdminAccess ? (
+                    <ShieldCheck className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                  ) : authMode === 'login' ? (
                     <LogIn className="w-5 h-5 text-blue-700 dark:text-blue-400" />
                   ) : (
                     <UserCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
@@ -267,24 +330,28 @@ function AppContent() {
                 </div>
                 <div>
                   <h3 className="text-base font-black text-gray-900 dark:text-white tracking-tight">
-                    {authMode === 'login' ? 'Entrar no Portal' : 'Criar Nova Conta'}
+                    {isAdminAccess ? 'Acesso da Administração' : authMode === 'login' ? 'Entrar no Portal' : 'Criar Nova Conta'}
                   </h3>
-                  <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
-                    {authMode === 'login' && "Acesse seu perfil de cliente para gerenciar cashbacks e ver pedidos."}
-                    {authMode === 'register' && "Crie sua conta hoje para acumular cashbacks e descontos exclusivos."}
+                  <p className="text-[11px] text-gray-600 dark:text-gray-300 mt-1">
+                    {isAdminAccess
+                      ? "Área restrita da equipe. Entre com a conta de administrador da loja."
+                      : authMode === 'login'
+                        ? "Acesse seu perfil de cliente para gerenciar cashbacks e ver pedidos."
+                        : "Crie sua conta hoje para acumular cashbacks e descontos exclusivos."}
                   </p>
                 </div>
               </div>
 
-              {/* Mode switching tabs */}
-              <div className="grid grid-cols-2 p-1 bg-gray-100 dark:bg-gray-850 rounded-2xl text-xs font-bold gap-1">
+              {/* Mode switching tabs (só cliente; administração é só login) */}
+              {!isAdminAccess && (
+              <div className="grid grid-cols-2 p-1 bg-gray-100 dark:bg-gray-800 rounded-2xl text-xs font-bold gap-1">
                 <button
                   type="button"
                   onClick={() => { setAuthMode('login'); setAuthError(""); }}
                   className={`py-2 rounded-xl transition-all cursor-pointer text-center ${
                     authMode === 'login' 
                       ? 'bg-white dark:bg-gray-700 text-blue-700 dark:text-white shadow-xs' 
-                      : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
+                      : 'text-gray-600 hover:text-gray-800 dark:text-gray-300 dark:hover:text-white'
                   }`}
                 >
                   Entrar
@@ -295,12 +362,13 @@ function AppContent() {
                   className={`py-2 rounded-xl transition-all cursor-pointer text-center ${
                     authMode === 'register' 
                       ? 'bg-white dark:bg-gray-700 text-blue-700 dark:text-white shadow-xs' 
-                      : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
+                      : 'text-gray-600 hover:text-gray-800 dark:text-gray-300 dark:hover:text-white'
                   }`}
                 >
                   Cadastrar
                 </button>
               </div>
+              )}
 
               {/* Error messages if any */}
               {authError && (
@@ -326,33 +394,35 @@ function AppContent() {
 
               {/* Main inputs */}
               <form onSubmit={handleAuthSubmit} className="space-y-3 text-left">
-                {authMode === 'register' && (
+                {!isAdminAccess && authMode === 'register' && (
                   <>
                     <div className="space-y-1">
-                      <label className="text-[10px] uppercase font-extrabold text-gray-400 dark:text-gray-500 tracking-wider">Nome Completo</label>
+                      <label className={authLabelClass}>Nome Completo</label>
                       <div className="relative">
-                        <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                        <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 dark:text-gray-400" />
                         <input
                           type="text"
                           required
                           placeholder="Digite seu nome"
+                          autoComplete="name"
                           value={authName}
                           onChange={(e) => setAuthName(e.target.value)}
-                          className="w-full bg-gray-50 dark:bg-gray-850 border border-gray-250 dark:border-gray-800 pl-10 pr-4 py-2 rounded-2xl text-xs text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+                          className={authInputClass}
                         />
                       </div>
                     </div>
 
                     <div className="space-y-1">
-                      <label className="text-[10px] uppercase font-extrabold text-gray-400 dark:text-gray-500 tracking-wider">Telefone / WhatsApp</label>
+                      <label className={authLabelClass}>Telefone / WhatsApp</label>
                       <div className="relative">
-                        <Smartphone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                        <Smartphone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 dark:text-gray-400" />
                         <input
                           type="text"
                           placeholder="(11) 98122-4321"
+                          autoComplete="tel"
                           value={authPhone}
                           onChange={(e) => setAuthPhone(e.target.value)}
-                          className="w-full bg-gray-50 dark:bg-gray-850 border border-gray-250 dark:border-gray-800 pl-10 pr-4 py-2 rounded-2xl text-xs text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+                          className={authInputClass}
                         />
                       </div>
                     </div>
@@ -360,53 +430,64 @@ function AppContent() {
                 )}
 
                 <div className="space-y-1">
-                  <label className="text-[10px] uppercase font-extrabold text-gray-400 dark:text-gray-500 tracking-wider">Endereço de E-mail</label>
+                  <label className={authLabelClass}>Endereço de E-mail</label>
                   <div className="relative">
-                    <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                    <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 dark:text-gray-400" />
                     <input
                       type="email"
                       required
                       placeholder="seu.email@exemplo.com"
+                      autoComplete="email"
                       value={authEmail}
                       onChange={(e) => setAuthEmail(e.target.value)}
-                      className="w-full bg-gray-50 dark:bg-gray-850 border border-gray-250 dark:border-gray-800 pl-10 pr-4 py-2 rounded-2xl text-xs text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+                      className={authInputClass}
                     />
                   </div>
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-[10px] uppercase font-extrabold text-gray-400 dark:text-gray-500 tracking-wider">Senha de Acesso</label>
+                  <label className={authLabelClass}>Senha de Acesso</label>
                   <div className="relative">
-                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 dark:text-gray-400" />
                     <input
-                      type="password"
+                      type={showPassword ? "text" : "password"}
                       required
                       placeholder="Sua senha secreta"
+                      autoComplete={authMode === 'register' && !isAdminAccess ? "new-password" : "current-password"}
                       value={authPassword}
                       onChange={(e) => setAuthPassword(e.target.value)}
-                      className="w-full bg-gray-50 dark:bg-gray-850 border border-gray-250 dark:border-gray-800 pl-10 pr-4 py-2 rounded-2xl text-xs text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+                      className={`${authInputClass} pr-11`}
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(prev => !prev)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-full text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors cursor-pointer"
+                      aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}
+                      title={showPassword ? "Ocultar senha" : "Mostrar senha"}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
                   </div>
                 </div>
 
                 <button
                   type="submit"
                   disabled={!authConfigured || authBusy}
-                  className="w-full text-white font-extrabold py-2.5 rounded-2xl text-xs shadow-md shadow-blue-500/10 transition-all mt-4 bg-gradient-to-r from-blue-700 to-blue-600 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  className={`w-full font-extrabold py-2.5 rounded-2xl text-xs shadow-md transition-all mt-4 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${isAdminAccess ? 'bg-gradient-to-r from-amber-400 to-amber-500 text-slate-900 shadow-amber-500/20' : 'bg-gradient-to-r from-blue-700 to-blue-600 text-white shadow-blue-500/10'}`}
                 >
                   {!authConfigured
                     ? "Login indisponível (modo vitrine)"
                     : authBusy
                       ? "Aguarde..."
-                      : authMode === 'login' ? "Acessar Minha Conta" : "Criar Conta"}
+                      : isAdminAccess ? "Acessar Administração" : authMode === 'login' ? "Acessar Minha Conta" : "Criar Conta"}
                 </button>
               </form>
 
-              {authMode !== 'register' && (
+              {!isAdminAccess && authMode !== 'register' && (
                 <>
                   <div className="relative py-2 select-none">
                     <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-gray-150 dark:border-gray-800" /></div>
-                    <span className="relative bg-white dark:bg-gray-900 px-3 text-[9px] text-gray-400 dark:text-gray-500 font-extrabold uppercase tracking-wide">Ou acessar com</span>
+                    <span className="relative bg-white dark:bg-gray-900 px-3 text-[9px] text-gray-500 dark:text-gray-400 font-extrabold uppercase tracking-wide">Ou acessar com</span>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
@@ -414,7 +495,7 @@ function AppContent() {
                       type="button"
                       disabled
                       title="Login social em breve"
-                      className="flex items-center justify-center gap-1 py-2 px-1 border border-gray-200 dark:border-gray-850 rounded-2xl text-[10px] font-bold dark:text-white opacity-50 cursor-not-allowed"
+                      className="flex items-center justify-center gap-1 py-2 px-1 border border-gray-200 dark:border-gray-700 rounded-2xl text-[10px] font-bold dark:text-white opacity-50 cursor-not-allowed"
                     >
                       <span className="text-xs">🌐</span>
                       <span className="ml-1 text-[9px]">Google (em breve)</span>
@@ -423,7 +504,7 @@ function AppContent() {
                       type="button"
                       disabled
                       title="Login social em breve"
-                      className="flex items-center justify-center gap-1 py-2 px-1 border border-gray-200 dark:border-gray-850 rounded-2xl text-[10px] font-bold dark:text-white opacity-50 cursor-not-allowed"
+                      className="flex items-center justify-center gap-1 py-2 px-1 border border-gray-200 dark:border-gray-700 rounded-2xl text-[10px] font-bold dark:text-white opacity-50 cursor-not-allowed"
                     >
                       <span className="text-xs">🍎</span>
                       <span className="ml-1 text-[9px]">Apple (em breve)</span>
@@ -432,7 +513,7 @@ function AppContent() {
                 </>
               )}
 
-              <div className="text-[9px] text-gray-400 dark:text-gray-500 pt-2 flex justify-center items-center gap-1 border-t border-gray-100 dark:border-gray-800/80">
+              <div className="text-[9px] text-gray-500 dark:text-gray-400 pt-2 flex justify-center items-center gap-1 border-t border-gray-100 dark:border-gray-800/80">
                 <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
                 <span>Navegação criptografada de alta segurança ativa (TLS 1.3).</span>
               </div>

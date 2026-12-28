@@ -114,7 +114,7 @@ interface AppContextType {
 
   // Auth real (Supabase Auth). Admin não tem login próprio: é o mesmo
   // login, e o papel vem da tabela `admins`.
-  loginCustomer: (email: string, password: string) => Promise<boolean>;
+  loginCustomer: (email: string, password: string) => Promise<{ isAdmin: boolean }>;
   registerCustomer: (name: string, email: string, password: string, phone: string) => Promise<{ needsEmailConfirmation: boolean }>;
   logoutCustomer: () => Promise<void>;
 }
@@ -797,7 +797,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const loginCustomer = async (email: string, password: string): Promise<boolean> => {
+  const loginCustomer = async (email: string, password: string): Promise<{ isAdmin: boolean }> => {
     // Lança erro se Supabase não configurado ou credenciais inválidas:
     // nunca simula login. O onAuthStateChange preenche user/isAdmin.
     const session = await authSignIn(email, password);
@@ -809,7 +809,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsAdmin(admin);
     setIsLogged(true);
     addNotification("Login efetuado com sucesso! 🎉", `Bem-vindo de volta${profile.name ? `, ${profile.name}` : ""}!`);
-    return true;
+    return { isAdmin: admin };
   };
 
   const registerCustomer = async (

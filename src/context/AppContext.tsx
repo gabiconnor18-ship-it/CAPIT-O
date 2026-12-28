@@ -1,5 +1,4 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { encryptData, decryptData } from '../lib/cryptoUtils';
 import {
   Product,
   CartItem,
@@ -11,7 +10,6 @@ import {
   SchoolListItem,
   GiftListItem,
   INITIAL_PRODUCTS,
-  INITIAL_COUPONS,
   INITIAL_USER,
   INITIAL_NOTIFICATIONS,
   INITIAL_SCHOOL_LIST,
@@ -24,12 +22,23 @@ import {
   clientUpdateOrderStatus,
   clientUploadPixReceipt,
   clientConfirmPixPayment,
-  clientRegisterCustomer,
-  clientLoginCustomer,
   clientUpdateCustomerProfile,
+  isSupabaseConfigured,
+  authSignIn,
+  authSignUp,
+  authSignOut,
+  authGetSession,
+  authOnSessionChange,
+  checkIsAdmin,
+  fetchUserProfile,
   clientAddProduct,
   clientUpdateProduct,
-  clientDeleteProduct
+  clientDeleteProduct,
+  clientValidateCoupon,
+  clientGetCoupons,
+  clientCreateCoupon,
+  clientUpdateCoupon,
+  clientDeleteCoupon
 } from '../supabase';
 
 interface AppContextType {
@@ -44,8 +53,14 @@ interface AppContextType {
   schoolList: SchoolListItem[];
   giftList: GiftListItem[];
   activeTheme: 'light' | 'dark';
+  /** true somente se o usuário logado tiver linha na tabela `admins`. */
   isAdmin: boolean;
+  /** true somente com sessão válida do Supabase Auth. */
   isLogged: boolean;
+  /** false = sem VITE_SUPABASE_URL/ANON_KEY: modo vitrine, login desabilitado. */
+  authConfigured: boolean;
+  /** false enquanto a sessão inicial ainda está sendo verificada. */
+  authReady: boolean;
   
   // Cart Actions
   addToCart: (product: Product, quantity: number) => void;
@@ -57,7 +72,9 @@ interface AppContextType {
   toggleFavorite: (productId: string) => void;
   
   // Order Actions
-  placeOrder: (paymentMethod: string, deliveryOption: string, addressId: string, appliedCoupon: string | null) => Order;
+  placeOrder: (paymentMethod: string, deliveryOption: string, addressId: string, appliedCoupon: string | null) => Promise<Order>;
+  refreshOrders: () => Promise<Order[]>;
+  validateCoupon: (code: string) => Promise<{ coupon: Coupon; subtotal: number; discount: number }> ;
   updateOrderStatus: (orderId: string, status: 'Pendente' | 'Preparando' | 'Enviado' | 'Entregue') => void;
   uploadPixReceipt: (orderId: string, base64Receipt: string) => Promise<void>;
   confirmPixPayment: (orderId: string) => Promise<void>;
@@ -74,14 +91,14 @@ interface AppContextType {
   
   // Settings / Admin control
   toggleTheme: () => void;
-  toggleAdmin: () => void;
   
   // Admin product/category/coupon actions
   addProduct: (product: Omit<Product, 'id' | 'reviews' | 'relatedProducts' | 'rating'>) => void;
   updateProduct: (product: Product) => void;
   deleteProduct: (productId: string) => void;
-  addCoupon: (coupon: Coupon) => void;
-  toggleCouponStatus: (code: string) => void;
+  addCoupon: (coupon: Coupon) => Promise<void>;
+  toggleCouponStatus: (code: string) => Promise<void>;
+  deleteCoupon: (code: string) => Promise<void>;
   
   // Extras
   toggleSchoolListItem: (id: string) => void;
@@ -95,49 +112,52 @@ interface AppContextType {
   whatsappMessage: string;
   updateWhatsappSettings: (number: string, message: string) => void;
 
-  // Real Auth Actions
+  // Auth real (Supabase Auth). Admin não tem login próprio: é o mesmo
+  // login, e o papel vem da tabela `admins`.
   loginCustomer: (email: string, password: string) => Promise<boolean>;
-  registerCustomer: (name: string, email: string, password: string, phone: string) => Promise<boolean>;
-  logoutCustomer: () => void;
-  loginAdmin: (email: string, password: string) => Promise<boolean>;
-  registerAdmin: (name: string, email: string, password: string) => Promise<boolean>;
+  registerCustomer: (name: string, email: string, password: string, phone: string) => Promise<{ needsEmailConfirmation: boolean }>;
+  logoutCustomer: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
-// Helper function to safely parse localStorage items, preventing white page crash on corrupted keys
+// Cache local SOMENTE para dados não sensíveis (carrinho, favoritos, tema,
+// listas). Pedidos, perfil, cupons e chat NÃO são persistidos no navegador:
+// a fonte de verdade é o servidor/Supabase. Valores legados "ENC:" da antiga
+// falsa criptografia (chave hardcoded removida) são descartados.
 function safeParseLocalStorage<T>(key: string, defaultValue: T): T {
   try {
-    let value = localStorage.getItem(key);
+    const value = localStorage.getItem(key);
     if (!value) return defaultValue;
-    
-    // Decrypt if it was stored encrypted
     if (value.startsWith("ENC:")) {
-      value = decryptData(value);
+      localStorage.removeItem(key);
+      return defaultValue;
     }
-    
-    if (!value) return defaultValue;
-
-    // Check if it's a raw non-JSON string, e.g. starting with '<' or 'The page'
     const trimmed = value.trim();
-    if (trimmed.startsWith("<") || trimmed.startsWith("The page") || trimmed.startsWith("A página") || trimmed.includes("<!DOCTYPE")) {
-      console.warn(`[LocalStorage] Chave "${key}" contêm HTML/texto inválido, limpando.`);
+    if (trimmed.startsWith("<") || trimmed.includes("<!DOCTYPE")) {
       localStorage.removeItem(key);
       return defaultValue;
     }
     return JSON.parse(value) as T;
   } catch (e) {
-    console.warn(`[LocalStorage] Erro ao ler a chave "${key}", redefinindo para os dados padrão:`, e);
+    console.warn(`[LocalStorage] Erro ao ler a chave "${key}", redefinindo:`, e);
     localStorage.removeItem(key);
     return defaultValue;
   }
 }
 
+function plainLocalStorageValue(key: string, fallback: string): string {
+  const raw = localStorage.getItem(key);
+  if (!raw || raw.startsWith("ENC:")) {
+    if (raw) localStorage.removeItem(key);
+    return fallback;
+  }
+  return raw;
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // Load initial states from localStorage if available, otherwise use initial data
-  const [products, setProducts] = useState<Product[]>(() => {
-    return safeParseLocalStorage('capi_products', INITIAL_PRODUCTS);
-  });
+  const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
   
   const [cart, setCart] = useState<CartItem[]>(() => {
     return safeParseLocalStorage('capi_cart', []);
@@ -147,62 +167,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return safeParseLocalStorage('capi_favorites', []);
   });
   
-  const [orders, setOrders] = useState<Order[]>(() => {
-    const defaultOrders = [
-      {
-        id: "PED-1204",
-        date: "2026-07-08 16:42",
-        items: [
-          {
-            product: INITIAL_PRODUCTS[0],
-            quantity: 1
-          },
-          {
-            product: INITIAL_PRODUCTS[5],
-            quantity: 2
-          }
-        ],
-        total: 95.70,
-        status: "Entregue" as const,
-        paymentMethod: "Cartão de Crédito (Visa)",
-        deliveryOption: "Entrega Local",
-        address: {
-          street: INITIAL_USER.addresses[0].street,
-          number: INITIAL_USER.addresses[0].number,
-          city: INITIAL_USER.addresses[0].city,
-          state: INITIAL_USER.addresses[0].state,
-          zipCode: INITIAL_USER.addresses[0].zipCode,
-        },
-        trackingCode: "CP-TX42091SP",
-        statusHistory: [
-          { status: "Pendente", date: "2026-07-08 16:42", description: "Pedido recebido e aguardando confirmação de pagamento." },
-          { status: "Preparando", date: "2026-07-08 17:05", description: "Pagamento confirmado! Separando produtos no estoque Capitão." },
-          { status: "Enviado", date: "2026-07-09 09:15", description: "Pedido saiu da central de distribuição de São Paulo." },
-          { status: "Entregue", date: "2026-07-09 14:02", description: "Pedido entregue com sucesso à destinatária!" }
-        ]
-      }
-    ];
-    return safeParseLocalStorage('capi_orders', defaultOrders);
-  });
+  const [orders, setOrders] = useState<Order[]>([]);
   
-  const [coupons, setCoupons] = useState<Coupon[]>(() => {
-    return safeParseLocalStorage('capi_coupons', INITIAL_COUPONS);
-  });
+  // Cupons: só admin lista (via API); cliente valida código no servidor.
+  const [coupons, setCoupons] = useState<Coupon[]>([]);
   
-  const [user, setUser] = useState<User>(() => {
-    return safeParseLocalStorage('capi_user', INITIAL_USER);
-  });
+  // Perfil vem da sessão do Supabase Auth; deslogado = visitante.
+  const [user, setUser] = useState<User>(INITIAL_USER);
   
-  const [notifications, setNotifications] = useState<Notification[]>(() => {
-    return safeParseLocalStorage('capi_notifications', INITIAL_NOTIFICATIONS);
-  });
+  const [notifications, setNotifications] = useState<Notification[]>(INITIAL_NOTIFICATIONS);
   
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() => {
-    const defaultChat = [
-      { id: "chat-1", sender: "support", text: "Olá! Seja bem-vindo ao Atendimento da Capitão Embalagens. Como posso te ajudar hoje?", timestamp: "2026-07-10 11:00" }
-    ];
-    return safeParseLocalStorage('capi_chat', defaultChat);
-  });
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
+    { id: "chat-1", sender: "support", text: "Olá! Seja bem-vindo ao Atendimento da Capitão Embalagens. Como posso te ajudar hoje?", timestamp: "" }
+  ]);
   
   const [schoolList, setSchoolList] = useState<SchoolListItem[]>(() => {
     return safeParseLocalStorage('capi_school_list', INITIAL_SCHOOL_LIST);
@@ -217,41 +194,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return (local as 'light' | 'dark') || 'light';
   });
   
-  const [isAdmin, setIsAdmin] = useState<boolean>(() => {
-    return localStorage.getItem('capi_is_admin') === 'true';
-  });
-  
-  const [isLogged, setIsLogged] = useState<boolean>(() => {
-    const raw = localStorage.getItem('capi_is_logged');
-    if (!raw) return false;
-    const decrypted = raw.startsWith("ENC:") ? decryptData(raw) : raw;
-    return decrypted === 'true';
-  });
+  // Sessão do Supabase Auth é a única fonte de verdade de login/admin.
+  // (Flags antigas capi_is_admin/capi_is_logged são removidas no mount.)
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [isLogged, setIsLogged] = useState<boolean>(false);
+  const [authReady, setAuthReady] = useState<boolean>(!isSupabaseConfigured);
 
   // WhatsApp store configurations
-  const [whatsappNumber, setWhatsappNumber] = useState<string>(() => {
-    const raw = localStorage.getItem('capi_whatsapp_number');
-    if (!raw) return "5511987654321";
-    return raw.startsWith("ENC:") ? decryptData(raw) : raw;
-  });
+  const [whatsappNumber, setWhatsappNumber] = useState<string>(() =>
+    plainLocalStorageValue('capi_whatsapp_number', "5511987654321")
+  );
   
-  const [whatsappMessage, setWhatsappMessage] = useState<string>(() => {
-    const raw = localStorage.getItem('capi_whatsapp_message');
-    if (!raw) return "Olá! Gostaria de tirar uma dúvida sobre embalagens e produtos na Capitão Embalagens.";
-    return raw.startsWith("ENC:") ? decryptData(raw) : raw;
-  });
+  const [whatsappMessage, setWhatsappMessage] = useState<string>(() =>
+    plainLocalStorageValue(
+      'capi_whatsapp_message',
+      "Olá! Gostaria de tirar uma dúvida sobre embalagens e produtos na Capitão Embalagens."
+    )
+  );
 
-  // Sync with Local Storage with automated AES/RC4 Encryption
-  useEffect(() => { localStorage.setItem('capi_products', encryptData(JSON.stringify(products))); }, [products]);
-  useEffect(() => { localStorage.setItem('capi_cart', encryptData(JSON.stringify(cart))); }, [cart]);
-  useEffect(() => { localStorage.setItem('capi_favorites', encryptData(JSON.stringify(favorites))); }, [favorites]);
-  useEffect(() => { localStorage.setItem('capi_orders', encryptData(JSON.stringify(orders))); }, [orders]);
-  useEffect(() => { localStorage.setItem('capi_coupons', encryptData(JSON.stringify(coupons))); }, [coupons]);
-  useEffect(() => { localStorage.setItem('capi_user', encryptData(JSON.stringify(user))); }, [user]);
-  useEffect(() => { localStorage.setItem('capi_notifications', encryptData(JSON.stringify(notifications))); }, [notifications]);
-  useEffect(() => { localStorage.setItem('capi_chat', encryptData(JSON.stringify(chatMessages))); }, [chatMessages]);
-  useEffect(() => { localStorage.setItem('capi_school_list', encryptData(JSON.stringify(schoolList))); }, [schoolList]);
-  useEffect(() => { localStorage.setItem('capi_gift_list', encryptData(JSON.stringify(giftList))); }, [giftList]);
+  // Persistência local em texto puro, só do não sensível. (localStorage não
+  // é cofre: nada de pedidos/perfil/cupons/chat aqui.)
+  useEffect(() => { localStorage.setItem('capi_cart', JSON.stringify(cart)); }, [cart]);
+  useEffect(() => { localStorage.setItem('capi_favorites', JSON.stringify(favorites)); }, [favorites]);
+  useEffect(() => { localStorage.setItem('capi_school_list', JSON.stringify(schoolList)); }, [schoolList]);
+  useEffect(() => { localStorage.setItem('capi_gift_list', JSON.stringify(giftList)); }, [giftList]);
   useEffect(() => { localStorage.setItem('capi_theme', activeTheme); }, [activeTheme]);
   useEffect(() => {
     if (activeTheme === 'dark') {
@@ -260,11 +226,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       document.documentElement.classList.remove('dark');
     }
   }, [activeTheme]);
-  useEffect(() => { localStorage.setItem('capi_whatsapp_number', encryptData(whatsappNumber)); }, [whatsappNumber]);
-  useEffect(() => { localStorage.setItem('capi_whatsapp_message', encryptData(whatsappMessage)); }, [whatsappMessage]);
-  useEffect(() => { localStorage.setItem('capi_is_logged', encryptData(String(isLogged))); }, [isLogged]);
+  useEffect(() => { localStorage.setItem('capi_whatsapp_number', whatsappNumber); }, [whatsappNumber]);
+  useEffect(() => { localStorage.setItem('capi_whatsapp_message', whatsappMessage); }, [whatsappMessage]);
 
-  // Fetch initial products and orders from server on load
+  // Catálogo: servidor se houver; senão permanece o catálogo local (vitrine).
   useEffect(() => {
     clientGetProducts()
       .then(data => {
@@ -272,15 +237,63 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setProducts(data);
         }
       })
-      .catch(err => console.log("Carregado via LocalStorage (Fallback):", err));
+      .catch(err => console.log("Catálogo local (modo vitrine/fallback):", err));
+  }, []);
 
-    clientGetOrders()
-      .then(data => {
-        if (data && data.length > 0) {
-          setOrders(data);
-        }
-      })
-      .catch(err => console.log("Carregado via LocalStorage (Fallback):", err));
+  // Sessão Supabase Auth: estado inicial + onAuthStateChange.
+  useEffect(() => {
+    // Limpa flags legadas que fingiam login/admin.
+    localStorage.removeItem('capi_is_admin');
+    localStorage.removeItem('capi_is_logged');
+    localStorage.removeItem('capi_user');
+    // Cache legado sensível / falsa criptografia: não persiste mais.
+    for (const key of ['capi_products', 'capi_orders', 'capi_coupons', 'capi_notifications', 'capi_chat']) {
+      localStorage.removeItem(key);
+    }
+
+    if (!isSupabaseConfigured) {
+      setAuthReady(true);
+      return;
+    }
+
+    let cancelled = false;
+
+    const applySession = async (session: { user: any } | null) => {
+      if (cancelled) return;
+      if (!session?.user) {
+        setIsLogged(false);
+        setIsAdmin(false);
+        setCoupons([]);
+        setOrders([]);
+        setUser(INITIAL_USER);
+        setAuthReady(true);
+        return;
+      }
+      const [profile, admin] = await Promise.all([
+        fetchUserProfile(session.user),
+        checkIsAdmin(session.user.id),
+      ]);
+      if (cancelled) return;
+      setUser(profile);
+      setIsAdmin(admin);
+      setIsLogged(true);
+      setAuthReady(true);
+      // Pedidos só fazem sentido logado (API recebe o Bearer da sessão).
+      clientGetOrders()
+        .then(data => { if (!cancelled && Array.isArray(data)) setOrders(data); })
+        .catch(err => console.log("Pedidos não carregados do servidor:", err));
+      if (admin) {
+        clientGetCoupons()
+          .then(data => { if (!cancelled) setCoupons(data); })
+          .catch(err => console.log("Cupons não carregados do servidor:", err));
+      } else {
+        setCoupons([]);
+      }
+    };
+
+    authGetSession().then(applySession).catch(() => setAuthReady(true));
+    const unsubscribe = authOnSessionChange(session => { void applySession(session); });
+    return () => { cancelled = true; unsubscribe(); };
   }, []);
 
   // Cart Functions
@@ -341,70 +354,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  // Place Order
-  const placeOrder = (
+  // Place Order — o servidor é a fonte de verdade: total, estoque, cupom e
+  // cashback são calculados/debitados na RPC transacional. Se a API recusar
+  // (sem login, PIX indisponível, estoque, cupom...), o erro sobe para a tela
+  // e o carrinho permanece intacto — nada de pedido "local" fingindo sucesso.
+  const placeOrder = async (
     paymentMethod: string,
     deliveryOption: string,
     addressId: string,
     appliedCoupon: string | null
-  ): Order => {
-    const selectedAddress = user.addresses.find(addr => addr.id === addressId) || user.addresses[0];
-    const subtotal = cart.reduce((acc, item) => {
-      const activePrice = item.product.promoPrice || item.product.price;
-      return acc + (activePrice * item.quantity);
-    }, 0);
-    
-    // Calculate shipping
-    let shipping = 0;
-    if (deliveryOption === "Entrega Local") shipping = 10;
-    if (deliveryOption === "Transportadora") shipping = 19.90;
-    
-    // Apply coupon discount
-    let discount = 0;
-    if (appliedCoupon) {
-      const cop = coupons.find(c => c.code.toUpperCase() === appliedCoupon.toUpperCase());
-      if (cop && subtotal >= cop.minPurchase) {
-        if (cop.discountType === 'percent') {
-          discount = subtotal * (cop.value / 100);
-        } else {
-          discount = cop.value;
-        }
-      }
+  ): Promise<Order> => {
+    const selectedAddress =
+      user.addresses.find(addr => addr.id === addressId) || user.addresses[0];
+    if (!selectedAddress) {
+      throw new Error("Cadastre um endereço de entrega antes de finalizar o pedido.");
     }
-    
-    // Substract user's cashback if any is used
-    const cashbackUsed = user.cashback > 0 ? user.cashback : 0;
-    const finalTotal = Math.max(0, subtotal + shipping - discount - cashbackUsed);
-    
-    // Deduct stock levels and update products state
-    setProducts(prevProducts =>
-      prevProducts.map(p => {
-        const cartItem = cart.find(item => item.product.id === p.id);
-        if (cartItem) {
-          return { ...p, stock: Math.max(0, p.stock - cartItem.quantity) };
-        }
-        return p;
-      })
-    );
+    if (cart.length === 0) throw new Error("Seu carrinho está vazio.");
 
-    // Calculate new cashback earned (5% of subtotal)
-    const cashbackEarned = Math.round(subtotal * 0.05 * 100) / 100;
-    const pointsEarned = Math.floor(subtotal / 5); // 1 point for each 5 BRL spent
-
-    // Update user stats
-    setUser(prev => ({
-      ...prev,
-      cashback: cashbackEarned, // resetting and adding new, or just adding
-      loyaltyPoints: prev.loyaltyPoints + pointsEarned
-    }));
-
-    const trackingNumber = `CP-TX${Math.floor(100000 + Math.random() * 900000)}SP`;
-    const newOrder: Order = {
-      id: `PED-${Math.floor(1000 + Math.random() * 9000)}`,
-      date: new Date().toISOString().replace('T', ' ').substring(0, 16),
-      items: [...cart],
-      total: Number(finalTotal.toFixed(2)),
-      status: 'Pendente',
+    const serverOrder = await clientAddOrder({
+      items: cart.map(item => ({
+        productId: item.product.id,
+        quantity: item.quantity,
+      })),
       paymentMethod,
       deliveryOption,
       address: {
@@ -414,39 +385,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         state: selectedAddress.state,
         zipCode: selectedAddress.zipCode,
       },
-      trackingCode: trackingNumber,
-      statusHistory: [
-        {
-          status: "Pendente",
-          date: new Date().toISOString().replace('T', ' ').substring(0, 16),
-          description: `Pedido gerado via ${paymentMethod}. Aguardando preparação.`
-        }
-      ]
-    };
-
-    // Save order in state first for instant local responsiveness
-    setOrders(prev => [newOrder, ...prev]);
-
-    // Async sync with the backend
-    clientAddOrder(newOrder)
-    .then(backendOrder => {
-      // Replace temporary local order with the server-verified order (which includes correct tracking/ID format)
-      setOrders(prev => prev.map(o => o.id === newOrder.id ? backendOrder : o));
-      addNotification(
-        "Pedido Confirmado no Servidor! 🎉🛒",
-        `Parabéns! Seu pedido ${backendOrder.id} foi sincronizado com sucesso no backend da Capitão Embalagens.`
-      );
-    })
-    .catch(err => {
-      console.error("Erro na sincronização do pedido com o backend:", err);
-      addNotification(
-        "Pedido Realizado! 🎉🛒",
-        `Parabéns! Seu pedido ${newOrder.id} foi recebido e já está na fila de processamento (Modo Offline).`
-      );
+      couponCode: appliedCoupon,
+      useCashback: true,
     });
 
+    setOrders(prev => [serverOrder, ...prev.filter(o => o.id !== serverOrder.id)]);
+    if (
+      serverOrder.cashbackBalance !== undefined ||
+      serverOrder.loyaltyPointsBalance !== undefined
+    ) {
+      setUser(prev => ({
+        ...prev,
+        cashback: serverOrder.cashbackBalance ?? prev.cashback,
+        loyaltyPoints: serverOrder.loyaltyPointsBalance ?? prev.loyaltyPoints,
+      }));
+    }
+    // Estoque baixou no servidor: recarrega o catálogo (best-effort).
+    clientGetProducts()
+      .then(data => { if (data && data.length > 0) setProducts(data); })
+      .catch(() => {});
+    addNotification(
+      "Pedido registrado no servidor! 🎉🛒",
+      paymentMethod === 'PIX' && !serverOrder.pixConfirmed
+        ? `Pedido ${serverOrder.id} criado. Pague o PIX para confirmarmos o pagamento.`
+        : `Pedido ${serverOrder.id} confirmado no backend da Capitão Embalagens.`
+    );
     clearCart();
-    return newOrder;
+    return serverOrder;
+  };
+
+  const refreshOrders = async (): Promise<Order[]> => {
+    const data = await clientGetOrders();
+    if (Array.isArray(data)) setOrders(data);
+    return data;
+  };
+
+  const validateCoupon = async (code: string) => {
+    return clientValidateCoupon(
+      code,
+      cart.map(item => ({ productId: item.product.id, quantity: item.quantity }))
+    );
   };
 
   const updateOrderStatus = (orderId: string, status: 'Pendente' | 'Preparando' | 'Enviado' | 'Entregue') => {
@@ -594,10 +572,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               return "Oferecemos retirada grátis na loja física, entrega expressa local por R$ 10,00 e envio por transportadora para todo o Brasil. Você pode acompanhar seu pedido em tempo real pelo seu Perfil!";
             }
             if (txt.includes('pagamento') || txt.includes('pix') || txt.includes('cartão')) {
-              return "Aceitamos PIX com aprovação instantânea e 5% de desconto, cartões de crédito (parcelado em até 6x sem juros) e boleto bancário.";
+              return "No checkout você pode pagar via PIX pelo Mercado Pago (quando disponível, o QR Code aparece após finalizar) ou pagar na entrega/retirada.";
             }
             if (txt.includes('cupom') || txt.includes('desconto')) {
-              return "Atualmente temos os cupons ativos: CAPIBAX (10% de desc. acima de R$50) e CAPI5 (5% em qualquer valor). Digite-os no carrinho!";
+              return "Se você tiver um código de cupom, digite no campo de cupom do carrinho: o sistema valida na hora e mostra o desconto.";
             }
             if (txt.includes('estojo') || txt.includes('caderno') || txt.includes('mochila')) {
               return "Temos as melhores embalagens e itens escolares! Nossos produtos têm estampa oficial da Capitão Embalagens. Dê uma olhada nos destaques da tela inicial!";
@@ -622,15 +600,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveTheme(prev => prev === 'light' ? 'dark' : 'light');
   };
 
-  const toggleAdmin = () => {
-    setIsAdmin(prev => {
-      const newVal = !prev;
-      localStorage.setItem('capi_is_admin', newVal ? 'true' : 'false');
-      addNotification("Acesso Alterado 🔄", newVal ? "Você entrou no Painel Administrativo Capitão!" : "Você retornou para a Área do Cliente.");
-      return newVal;
-    });
-  };
-
   const uploadPixReceipt = async (orderId: string, base64Receipt: string): Promise<void> => {
     try {
       const order = orders.find(o => o.id === orderId);
@@ -651,7 +620,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addNotification("Comprovante Enviado! 📄", "Seu comprovante PIX foi enviado com sucesso e está em análise!");
     } catch (err: any) {
       console.error("Erro ao fazer upload do comprovante PIX:", err);
-      addNotification("Falha no Envio ❌", err.message || "Não foi possível anexar o comprovante.");
+      addNotification("Comprovante não enviado ❌", err.message || "O comprovante não foi enviado ao servidor. Tente novamente.");
     }
   };
 
@@ -675,7 +644,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addNotification("Pagamento Confirmado! ✅", `O pedido ${orderId} foi confirmado e enviado para separação!`);
     } catch (err: any) {
       console.error("Erro ao confirmar pagamento PIX:", err);
-      addNotification("Falha na Confirmação ❌", err.message || "Não foi possível confirmar o PIX.");
+      addNotification("PIX não confirmado ❌", err.message || "O PIX não foi confirmado no servidor. Tente novamente.");
     }
   };
 
@@ -735,15 +704,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  const addCoupon = (coupon: Coupon) => {
-    setCoupons(prev => [coupon, ...prev]);
-    addNotification("Cupom de Desconto Criado! 🏷️", `O cupom "${coupon.code}" está ativo para compras.`);
+  // Cupons são gerenciados no servidor (tabela `coupons`, só admin).
+  const addCoupon = async (coupon: Coupon): Promise<void> => {
+    const created = await clientCreateCoupon(coupon);
+    setCoupons(prev => [created, ...prev.filter(c => c.code !== created.code)]);
+    addNotification("Cupom de Desconto Criado! 🏷️", `O cupom "${created.code}" está ativo para compras.`);
   };
 
-  const toggleCouponStatus = (code: string) => {
-    setCoupons(prev =>
-      prev.map(c => c.code === code ? { ...c, isActive: !c.isActive } : c)
-    );
+  const toggleCouponStatus = async (code: string): Promise<void> => {
+    const current = coupons.find(c => c.code === code);
+    const updated = await clientUpdateCoupon(code, {
+      isActive: !(current?.isActive ?? true),
+    });
+    setCoupons(prev => prev.map(c => (c.code === code ? updated : c)));
+  };
+
+  const deleteCoupon = async (code: string): Promise<void> => {
+    await clientDeleteCoupon(code);
+    setCoupons(prev => prev.filter(c => c.code !== code));
+    addNotification("Cupom Removido 🏷️", `O cupom "${code}" foi removido do servidor.`);
   };
 
   // Extras list managers
@@ -803,7 +782,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Update state instantly for fluid UX
     setUser(updatedUser);
 
-    if (user.id) {
+    if (isLogged && user.id) {
       clientUpdateCustomerProfile(user.id, name, email, phone, updatedAddresses)
       .then(savedUser => {
         setUser(savedUser);
@@ -811,7 +790,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
       .catch(err => {
         console.error("Erro ao sincronizar perfil com o backend:", err);
-        addNotification("Perfil Atualizado! 👤", "Seus dados foram salvos localmente.");
+        addNotification("Perfil salvo só localmente ⚠️", "Não foi possível sincronizar com o servidor; os dados ficaram apenas neste aparelho.");
       });
     } else {
       addNotification("Perfil Atualizado! 👤", "Seus dados cadastrais foram salvos com sucesso.");
@@ -819,64 +798,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const loginCustomer = async (email: string, password: string): Promise<boolean> => {
-    try {
-      const userData = await clientLoginCustomer(email, password);
-      setUser(userData);
-      setIsLogged(true);
-      addNotification("Login efetuado com sucesso! 🎉", `Bem-vindo de volta, ${userData.name}!`);
-      return true;
-    } catch (err: any) {
-      console.error(err);
-      addNotification("Falha no Login ❌", err.message || "E-mail ou senha inválidos.");
-      throw err;
-    }
+    // Lança erro se Supabase não configurado ou credenciais inválidas:
+    // nunca simula login. O onAuthStateChange preenche user/isAdmin.
+    const session = await authSignIn(email, password);
+    const [profile, admin] = await Promise.all([
+      fetchUserProfile(session.user),
+      checkIsAdmin(session.user.id),
+    ]);
+    setUser(profile);
+    setIsAdmin(admin);
+    setIsLogged(true);
+    addNotification("Login efetuado com sucesso! 🎉", `Bem-vindo de volta${profile.name ? `, ${profile.name}` : ""}!`);
+    return true;
   };
 
-  const registerCustomer = async (name: string, email: string, password: string, phone: string): Promise<boolean> => {
-    try {
-      const userData = await clientRegisterCustomer(name, email, password, phone);
-      setUser(userData);
-      setIsLogged(true);
-      addNotification("Cadastro realizado! 🎉", `Bem-vindo à Capitão Embalagens, ${userData.name}!`);
-      return true;
-    } catch (err: any) {
-      console.error(err);
-      addNotification("Falha no Cadastro ❌", err.message || "Verifique as informações fornecidas.");
-      throw err;
+  const registerCustomer = async (
+    name: string,
+    email: string,
+    password: string,
+    phone: string
+  ): Promise<{ needsEmailConfirmation: boolean }> => {
+    const { session, needsEmailConfirmation } = await authSignUp(name, email, password, phone);
+    if (needsEmailConfirmation || !session) {
+      addNotification(
+        "Cadastro criado! 📧",
+        "Enviamos um e-mail de confirmação. Confirme sua conta para poder entrar."
+      );
+      return { needsEmailConfirmation: true };
     }
+    const [profile, admin] = await Promise.all([
+      fetchUserProfile(session.user),
+      checkIsAdmin(session.user.id),
+    ]);
+    setUser(profile);
+    setIsAdmin(admin);
+    setIsLogged(true);
+    addNotification("Cadastro realizado! 🎉", `Bem-vindo à Capitão Embalagens${profile.name ? `, ${profile.name}` : ""}!`);
+    return { needsEmailConfirmation: false };
   };
 
-  const logoutCustomer = () => {
+  const logoutCustomer = async (): Promise<void> => {
+    try {
+      await authSignOut();
+    } catch (err) {
+      console.error("Erro ao encerrar sessão no Supabase:", err);
+    }
     setIsLogged(false);
-    // Reset to initial dummy structure
-    setUser({
-      name: "Gabriela Connor",
-      email: "gabiconnor18@gmail.com",
-      phone: "(11) 98122-4321",
-      cashback: 12.50,
-      loyaltyPoints: 120,
-      addresses: [
-        {
-          id: "addr-1",
-          street: "Av. Brigadeiro Luís Antônio, 1200",
-          number: "Apto 45",
-          city: "São Paulo",
-          state: "SP",
-          zipCode: "01318-001",
-          isDefault: true
-        }
-      ],
-      photo: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150"
-    });
+    setIsAdmin(false);
+    setUser(INITIAL_USER);
+    setOrders([]);
+    setCoupons([]);
     addNotification("Sessão Encerrada 👋", "Volte sempre à Capitão Embalagens!");
-  };
-
-  const loginAdmin = async (email: string, password: string): Promise<boolean> => {
-    return false;
-  };
-
-  const registerAdmin = async (name: string, email: string, password: string): Promise<boolean> => {
-    return false;
   };
 
   const updateWhatsappSettings = (number: string, message: string) => {
@@ -900,6 +872,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeTheme,
       isAdmin,
       isLogged,
+      authConfigured: isSupabaseConfigured,
+      authReady,
       
       addToCart,
       removeFromCart,
@@ -907,6 +881,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       clearCart,
       toggleFavorite,
       placeOrder,
+      refreshOrders,
+      validateCoupon,
       updateOrderStatus,
       uploadPixReceipt,
       confirmPixPayment,
@@ -915,13 +891,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       markNotificationsAsRead,
       sendChatMessage,
       toggleTheme,
-      toggleAdmin,
       
       addProduct,
       updateProduct,
       deleteProduct,
       addCoupon,
       toggleCouponStatus,
+      deleteCoupon,
       
       toggleSchoolListItem,
       addAllSchoolListToCart,
@@ -935,9 +911,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       loginCustomer,
       registerCustomer,
-      logoutCustomer,
-      loginAdmin,
-      registerAdmin
+      logoutCustomer
     }}>
       {children}
     </AppContext.Provider>

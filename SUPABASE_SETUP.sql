@@ -1,90 +1,899 @@
--- ==========================================
--- SUPABASE SCHEMA SETUP FOR CAPITÃO EMBALAGENS
--- Copy and run this script in the Supabase SQL Editor
--- ==========================================
+-- ============================================================================
+-- Capitão Embalagens — setup do Supabase (Postgres + Auth + RLS)
+-- ============================================================================
+-- Como usar: crie um projeto no Supabase, abra "SQL Editor", cole este arquivo
+-- inteiro e execute. O script é idempotente: pode ser executado de novo sem
+-- duplicar tabelas/políticas (create table if not exists + drop policy if
+-- exists antes de cada create policy).
+--
+-- Autenticação: é 100% Supabase Auth (auth.users). NENHUMA tabela deste schema
+-- guarda senha — a senha fica só no Supabase Auth, com hash gerenciado por ele.
+--
+-- ATENÇÃO — projeto que já rodou a versão antiga deste script:
+-- a versão antiga criava customers/admins com id TEXT e coluna de senha.
+-- Este script NÃO converte essas tabelas automaticamente (converter apagaria
+-- dados). Se for esse o caso, use um projeto Supabase novo (recomendado) ou
+-- faça backup e apague manualmente as tabelas antigas public.customers e
+-- public.admins antes de executar. O bloco abaixo detecta o formato antigo e
+-- interrompe a execução com uma mensagem clara, sem alterar nada.
+-- ============================================================================
 
--- 1. Create the products table
-CREATE TABLE IF NOT EXISTS public.products (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    description TEXT,
-    brand TEXT,
-    price NUMERIC NOT NULL,
-    promo_price NUMERIC,
-    rating NUMERIC DEFAULT 5.0,
-    stock INTEGER DEFAULT 0,
-    category TEXT NOT NULL,
-    code TEXT UNIQUE NOT NULL,
-    image TEXT,
-    reviews JSONB DEFAULT '[]'::jsonb,
-    related_products JSONB DEFAULT '[]'::jsonb,
-    created_at TIMESTAMPTZ DEFAULT NOW()
+-- ----------------------------------------------------------------------------
+-- 0. Verificação de formato antigo (falha cedo, sem tocar em dados)
+-- ----------------------------------------------------------------------------
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'customers'
+      and column_name = 'id' and data_type <> 'uuid'
+  ) or exists (
+    select 1 from information_schema.tables
+    where table_schema = 'public' and table_name = 'admins'
+  ) and not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'admins'
+      and column_name = 'user_id'
+  ) then
+    raise exception 'Formato antigo detectado (customers/admins com id text e/ou senha). Use um projeto Supabase novo ou, com backup feito, apague public.customers e public.admins e execute novamente.';
+  end if;
+end $$;
+
+-- ----------------------------------------------------------------------------
+-- 1. Tabelas
+-- ----------------------------------------------------------------------------
+
+-- Produtos do catálogo. id TEXT para manter compatibilidade com os ids que o
+-- código já gera/usa (ex.: "prod-1", "prod-1699999999999").
+create table if not exists public.products (
+  id               text primary key,
+  name             text not null,
+  description      text not null default '',
+  brand            text not null default '',
+  price            numeric(12,2) not null check (price >= 0),
+  promo_price      numeric(12,2) check (promo_price is null or promo_price >= 0),
+  rating           numeric(3,2) not null default 5.0 check (rating >= 0 and rating <= 5),
+  stock            integer not null default 0 check (stock >= 0),
+  category         text not null,
+  code             text not null unique,
+  image            text not null default '',
+  reviews          jsonb not null default '[]'::jsonb,
+  related_products jsonb not null default '[]'::jsonb,
+  -- Só produtos ativos aparecem para o público (ver política de SELECT).
+  is_active        boolean not null default true,
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now()
 );
 
--- 2. Create the orders table
-CREATE TABLE IF NOT EXISTS public.orders (
-    id TEXT PRIMARY KEY,
-    date TEXT NOT NULL,
-    items JSONB NOT NULL DEFAULT '[]'::jsonb,
-    total NUMERIC NOT NULL,
-    status TEXT NOT NULL DEFAULT 'Pendente',
-    payment_method TEXT,
-    delivery_option TEXT,
-    address JSONB NOT NULL DEFAULT '{}'::jsonb,
-    tracking_code TEXT,
-    status_history JSONB DEFAULT '[]'::jsonb,
-    created_at TIMESTAMPTZ DEFAULT NOW()
+-- Perfil do cliente, ligado 1:1 ao usuário do Supabase Auth.
+-- id = auth.users.id (ou seja, auth.uid() quando o cliente está logado).
+-- Sem coluna de senha: login é Supabase Auth.
+create table if not exists public.customers (
+  id             uuid primary key references auth.users (id) on delete cascade,
+  name           text not null default '',
+  email          text not null unique,
+  phone          text not null default '',
+  addresses      jsonb not null default '[]'::jsonb,
+  cashback       numeric(12,2) not null default 0 check (cashback >= 0),
+  loyalty_points integer not null default 0 check (loyalty_points >= 0),
+  photo          text not null default '',
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now()
 );
 
--- Enable Row Level Security (RLS)
-ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
-
--- 3. Create the customers table
-CREATE TABLE IF NOT EXISTS public.customers (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    email TEXT UNIQUE NOT NULL,
-    password TEXT NOT NULL,
-    phone TEXT,
-    addresses JSONB DEFAULT '[]'::jsonb,
-    cashback NUMERIC DEFAULT 0.0,
-    loyalty_points INTEGER DEFAULT 0,
-    photo TEXT DEFAULT 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150',
-    created_at TIMESTAMPTZ DEFAULT NOW()
+-- Administradores: apenas a lista de user_id (auth.users) com acesso total.
+-- Sem nome/e-mail/senha duplicados aqui — isso vive no Supabase Auth.
+-- O primeiro admin é inserido manualmente pelo SQL Editor (ver README.md).
+create table if not exists public.admins (
+  user_id    uuid primary key references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now()
 );
 
--- 4. Create the admins table
-CREATE TABLE IF NOT EXISTS public.admins (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    email TEXT UNIQUE NOT NULL,
-    password TEXT NOT NULL,
-    created_at TIMESTAMPTZ DEFAULT NOW()
+-- Pedidos. id TEXT para manter o formato que o código gera (ex.: "PED-123456").
+-- customer_id aponta para o perfil (customers.id = auth.users.id).
+create table if not exists public.orders (
+  id              text primary key,
+  customer_id     uuid references public.customers (id) on delete set null,
+  date            text not null,
+  items           jsonb not null default '[]'::jsonb,
+  total           numeric(12,2) not null check (total >= 0),
+  status          text not null default 'Pendente'
+                  check (status in ('Pendente', 'Preparando', 'Enviado', 'Entregue')),
+  payment_method  text,
+  delivery_option text,
+  address         jsonb not null default '{}'::jsonb,
+  tracking_code   text,
+  status_history  jsonb not null default '[]'::jsonb,
+  -- Comprovante PIX enviado pelo cliente (texto/URL/base64, conforme o front)
+  -- e confirmação feita SOMENTE pelo admin (ver trigger de proteção abaixo).
+  pix_receipt     text,
+  pix_confirmed   boolean not null default false,
+  -- Detalhamento financeiro calculado NO SERVIDOR (RPC create_order_transaction):
+  coupon_code     text,
+  subtotal        numeric(12,2) not null default 0 check (subtotal >= 0),
+  shipping_cost   numeric(12,2) not null default 0 check (shipping_cost >= 0),
+  coupon_discount numeric(12,2) not null default 0 check (coupon_discount >= 0),
+  cashback_used   numeric(12,2) not null default 0 check (cashback_used >= 0),
+  cashback_earned numeric(12,2) not null default 0 check (cashback_earned >= 0),
+  loyalty_points_earned integer not null default 0 check (loyalty_points_earned >= 0),
+  -- Pagamento (Mercado Pago PIX): preenchido pelo backend/webhook.
+  payment_provider text,
+  payment_id      text,
+  payment_status  text not null default 'pending'
+                  check (payment_status in ('pending','approved','rejected','cancelled','refunded','charged_back','on_delivery','paid')),
+  pix_qr_code     text,
+  pix_qr_code_base64 text,
+  pix_ticket_url  text,
+  pix_expires_at  timestamptz,
+  paid_at         timestamptz,
+  -- Preenchido quando estoque/cashback/cupom foram estornados (idempotência).
+  reversed_at     timestamptz,
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now()
 );
 
-ALTER TABLE public.customers ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.admins ENABLE ROW LEVEL SECURITY;
+-- Cupons de desconto. Público NÃO lista cupons (RLS só admin); a validação
+-- acontece no servidor (API/RPC), que lê com service_role.
+create table if not exists public.coupons (
+  code             text primary key check (code = upper(code) and code ~ '^[A-Z0-9_-]{3,40}$'),
+  discount_type    text not null check (discount_type in ('percent','fixed')),
+  value            numeric(12,2) not null check (value > 0),
+  min_purchase     numeric(12,2) not null default 0 check (min_purchase >= 0),
+  is_active        boolean not null default true,
+  starts_at        timestamptz,
+  expires_at       timestamptz,
+  max_redemptions  integer check (max_redemptions is null or max_redemptions > 0),
+  redemption_count integer not null default 0 check (redemption_count >= 0),
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now(),
+  check (discount_type <> 'percent' or value <= 100),
+  check (expires_at is null or starts_at is null or expires_at > starts_at)
+);
 
--- Create public access policies (Allow anyone to read products, and authenticated/anon to create orders)
-CREATE POLICY "Allow public read on products" ON public.products
-    FOR SELECT USING (true);
+-- Colunas novas em tabelas que já existiam de uma execução anterior
+-- (products/orders antigos são compatíveis; só faltavam estas colunas).
+alter table public.products add column if not exists is_active boolean not null default true;
+alter table public.products add column if not exists updated_at timestamptz not null default now();
+alter table public.orders add column if not exists customer_id uuid;
+alter table public.orders add column if not exists pix_receipt text;
+alter table public.orders add column if not exists pix_confirmed boolean not null default false;
+alter table public.orders add column if not exists updated_at timestamptz not null default now();
+alter table public.orders add column if not exists coupon_code text;
+alter table public.orders add column if not exists subtotal numeric(12,2) not null default 0;
+alter table public.orders add column if not exists shipping_cost numeric(12,2) not null default 0;
+alter table public.orders add column if not exists coupon_discount numeric(12,2) not null default 0;
+alter table public.orders add column if not exists cashback_used numeric(12,2) not null default 0;
+alter table public.orders add column if not exists cashback_earned numeric(12,2) not null default 0;
+alter table public.orders add column if not exists loyalty_points_earned integer not null default 0;
+alter table public.orders add column if not exists payment_provider text;
+alter table public.orders add column if not exists payment_id text;
+alter table public.orders add column if not exists payment_status text not null default 'pending';
+alter table public.orders add column if not exists pix_qr_code text;
+alter table public.orders add column if not exists pix_qr_code_base64 text;
+alter table public.orders add column if not exists pix_ticket_url text;
+alter table public.orders add column if not exists pix_expires_at timestamptz;
+alter table public.orders add column if not exists paid_at timestamptz;
+alter table public.orders add column if not exists reversed_at timestamptz;
+-- CHECK de payment_status em tabela pré-existente (só adiciona se faltar).
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'orders_payment_status_check') then
+    alter table public.orders add constraint orders_payment_status_check
+      check (payment_status in ('pending','approved','rejected','cancelled','refunded','charged_back','on_delivery','paid'));
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'orders_coupon_code_fkey') then
+    alter table public.orders add constraint orders_coupon_code_fkey
+      foreign key (coupon_code) references public.coupons (code) on delete set null;
+  end if;
+end $$;
 
-CREATE POLICY "Allow full access on products to service role / admin" ON public.products
-    FOR ALL USING (true);
+-- FK de orders.customer_id (só adiciona se ainda não existir).
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'orders_customer_id_fkey'
+  ) then
+    alter table public.orders
+      add constraint orders_customer_id_fkey
+      foreign key (customer_id) references public.customers (id) on delete set null;
+  end if;
+end $$;
 
-CREATE POLICY "Allow public read/write on orders" ON public.orders
-    FOR ALL USING (true);
+-- Índices de consulta mais comuns.
+create index if not exists idx_products_category on public.products (category);
+create index if not exists idx_products_active   on public.products (is_active);
+create index if not exists idx_orders_customer   on public.orders (customer_id);
+create index if not exists idx_orders_status     on public.orders (status);
+create index if not exists idx_customers_email   on public.customers (email);
+create index if not exists idx_orders_payment_id on public.orders (payment_id);
+create index if not exists idx_coupons_active    on public.coupons (is_active);
 
-CREATE POLICY "Allow public read/write on customers" ON public.customers
-    FOR ALL USING (true);
+-- ----------------------------------------------------------------------------
+-- 2. Funções auxiliares e triggers
+-- ----------------------------------------------------------------------------
 
-CREATE POLICY "Allow public read/write on admins" ON public.admins
-    FOR ALL USING (true);
+-- is_admin(): true se o usuário logado (auth.uid()) estiver em public.admins.
+-- security definer para poder ler admins sem recursão de RLS nas políticas.
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.admins where user_id = auth.uid()
+  );
+$$;
 
--- Indexes for performance
-CREATE INDEX IF NOT EXISTS idx_products_category ON public.products(category);
-CREATE INDEX IF NOT EXISTS idx_products_code ON public.products(code);
-CREATE INDEX IF NOT EXISTS idx_orders_status ON public.orders(status);
-CREATE INDEX IF NOT EXISTS idx_customers_email ON public.customers(email);
-CREATE INDEX IF NOT EXISTS idx_admins_email ON public.admins(email);
+revoke all on function public.is_admin() from public;
+grant execute on function public.is_admin() to anon, authenticated;
+
+-- updated_at automático.
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_products_updated_at on public.products;
+create trigger trg_products_updated_at
+  before update on public.products
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_customers_updated_at on public.customers;
+create trigger trg_customers_updated_at
+  before update on public.customers
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_coupons_updated_at on public.coupons;
+create trigger trg_coupons_updated_at
+  before update on public.coupons
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_orders_updated_at on public.orders;
+create trigger trg_orders_updated_at
+  before update on public.orders
+  for each row execute function public.set_updated_at();
+
+-- Cria o perfil em public.customers automaticamente no cadastro (signup).
+-- name/phone/photo podem vir de raw_user_meta_data no signUp do Supabase Auth.
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.customers (id, name, email, phone, photo)
+  values (
+    new.id,
+    coalesce(new.raw_user_meta_data ->> 'name', ''),
+    coalesce(new.email, ''),
+    coalesce(new.raw_user_meta_data ->> 'phone', ''),
+    coalesce(new.raw_user_meta_data ->> 'photo', '')
+  )
+  on conflict do nothing;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- Proteção de colunas sensíveis do pedido:
+-- RLS controla QUAIS linhas o cliente altera, mas não quais colunas. Sem este
+-- trigger, o cliente poderia confirmar o próprio PIX ou mudar o total/status.
+-- Cliente comum só pode alterar pix_receipt e status_history do próprio
+-- pedido. Admin e service_role (auth.uid() nulo no servidor) passam direto —
+-- por isso o servidor NUNCA pode expor a service_role key ao navegador.
+create or replace function public.guard_order_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null or public.is_admin() then
+    return new;
+  end if;
+
+  if new.id              is distinct from old.id
+     or new.customer_id  is distinct from old.customer_id
+     or new.date         is distinct from old.date
+     or new.items        is distinct from old.items
+     or new.total        is distinct from old.total
+     or new.status       is distinct from old.status
+     or new.payment_method  is distinct from old.payment_method
+     or new.delivery_option is distinct from old.delivery_option
+     or new.address      is distinct from old.address
+     or new.tracking_code is distinct from old.tracking_code
+     or new.pix_confirmed is distinct from old.pix_confirmed
+     or new.coupon_code is distinct from old.coupon_code
+     or new.subtotal is distinct from old.subtotal
+     or new.shipping_cost is distinct from old.shipping_cost
+     or new.coupon_discount is distinct from old.coupon_discount
+     or new.cashback_used is distinct from old.cashback_used
+     or new.cashback_earned is distinct from old.cashback_earned
+     or new.loyalty_points_earned is distinct from old.loyalty_points_earned
+     or new.payment_provider is distinct from old.payment_provider
+     or new.payment_id is distinct from old.payment_id
+     or new.payment_status is distinct from old.payment_status
+     or new.pix_qr_code is distinct from old.pix_qr_code
+     or new.pix_qr_code_base64 is distinct from old.pix_qr_code_base64
+     or new.pix_ticket_url is distinct from old.pix_ticket_url
+     or new.pix_expires_at is distinct from old.pix_expires_at
+     or new.paid_at is distinct from old.paid_at
+     or new.reversed_at is distinct from old.reversed_at then
+    raise exception 'Cliente só pode enviar o comprovante PIX do próprio pedido.'
+      using errcode = '42501';
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_orders_guard_update on public.orders;
+create trigger trg_orders_guard_update
+  before update on public.orders
+  for each row execute function public.guard_order_update();
+
+-- Proteção de colunas sensíveis do perfil:
+-- cliente comum não pode alterar o próprio e-mail (isso é do Supabase Auth)
+-- nem inflar cashback/pontos. Bônus de boas-vindas, se existir, deve ser
+-- aplicado pelo servidor (service_role) ou pelo admin — nunca pelo front.
+create or replace function public.guard_customer_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null or public.is_admin() then
+    return new;
+  end if;
+
+  if new.id             is distinct from old.id
+     or new.email       is distinct from old.email
+     or new.cashback    is distinct from old.cashback
+     or new.loyalty_points is distinct from old.loyalty_points then
+    raise exception 'Cliente não pode alterar e-mail, cashback ou pontos do próprio perfil.'
+      using errcode = '42501';
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_customers_guard_update on public.customers;
+create trigger trg_customers_guard_update
+  before update on public.customers
+  for each row execute function public.guard_customer_update();
+
+-- ----------------------------------------------------------------------------
+-- 3. Row Level Security (RLS) — sem nenhuma política aberta
+-- ----------------------------------------------------------------------------
+alter table public.products  enable row level security;
+alter table public.customers enable row level security;
+alter table public.admins    enable row level security;
+alter table public.orders    enable row level security;
+alter table public.coupons   enable row level security;
+
+-- Remove políticas da versão antiga (abertas, USING (true)) e as deste script
+-- (para reexecutar sem erro de "policy already exists").
+drop policy if exists "Allow public read on products" on public.products;
+drop policy if exists "Allow full access on products to service role / admin" on public.products;
+drop policy if exists "Allow public read/write on orders" on public.orders;
+drop policy if exists "Allow public read/write on customers" on public.customers;
+drop policy if exists "Allow public read/write on admins" on public.admins;
+drop policy if exists "products_select_public" on public.products;
+drop policy if exists "products_admin_all" on public.products;
+drop policy if exists "customers_select_own" on public.customers;
+drop policy if exists "customers_insert_own" on public.customers;
+drop policy if exists "customers_update_own" on public.customers;
+drop policy if exists "customers_admin_all" on public.customers;
+drop policy if exists "orders_select_own" on public.orders;
+drop policy if exists "orders_insert_own" on public.orders;
+drop policy if exists "orders_update_own" on public.orders;
+drop policy if exists "orders_admin_all" on public.orders;
+drop policy if exists "admins_select_self_or_admin" on public.admins;
+drop policy if exists "admins_admin_all" on public.admins;
+drop policy if exists "coupons_admin_all" on public.coupons;
+
+-- --- products ---------------------------------------------------------------
+-- Público (visitante sem login ou cliente logado) só LÊ produtos ativos.
+create policy "products_select_public" on public.products
+  for select to anon, authenticated
+  using (is_active = true);
+
+-- Admin tem acesso total aos produtos (inclui inativos, criar/editar/excluir).
+create policy "products_admin_all" on public.products
+  for all to authenticated
+  using (public.is_admin())
+  with check (public.is_admin());
+
+-- --- customers --------------------------------------------------------------
+-- Cliente logado só lê o próprio perfil (id = auth.uid()).
+create policy "customers_select_own" on public.customers
+  for select to authenticated
+  using (id = auth.uid());
+
+-- Cliente só cria o próprio perfil e já nasce com cashback/pontos zerados
+-- (normalmente quem cria é o trigger handle_new_user no signup).
+create policy "customers_insert_own" on public.customers
+  for insert to authenticated
+  with check (id = auth.uid() and cashback = 0 and loyalty_points = 0);
+
+-- Cliente só atualiza o próprio perfil (colunas sensíveis: ver trigger).
+-- Sem política de DELETE para cliente: exclusão só pelo admin/servidor.
+create policy "customers_update_own" on public.customers
+  for update to authenticated
+  using (id = auth.uid())
+  with check (id = auth.uid());
+
+-- Admin tem acesso total aos perfis de clientes.
+create policy "customers_admin_all" on public.customers
+  for all to authenticated
+  using (public.is_admin())
+  with check (public.is_admin());
+
+-- --- orders -----------------------------------------------------------------
+-- Cliente logado só lê os próprios pedidos.
+create policy "orders_select_own" on public.orders
+  for select to authenticated
+  using (customer_id = auth.uid());
+
+-- SEM política de INSERT para cliente: pedido só nasce pela RPC
+-- create_order_transaction chamada pelo backend (service_role), que baixa
+-- estoque/cashback/cupom na mesma transação. Inserção direta pelo front
+-- furaria essas regras (total/estoque forjados).
+
+-- Cliente só atualiza o próprio pedido (na prática, enviar pix_receipt;
+-- as demais colunas são travadas pelo trigger guard_order_update).
+-- Sem política de DELETE para cliente.
+create policy "orders_update_own" on public.orders
+  for update to authenticated
+  using (customer_id = auth.uid())
+  with check (customer_id = auth.uid());
+
+-- Admin tem acesso total aos pedidos (status, confirmação de PIX etc.).
+create policy "orders_admin_all" on public.orders
+  for all to authenticated
+  using (public.is_admin())
+  with check (public.is_admin());
+
+-- --- admins -----------------------------------------------------------------
+-- Usuário logado pode consultar apenas a própria linha (para o front saber
+-- "sou admin?"); admin enxerga a lista inteira.
+create policy "admins_select_self_or_admin" on public.admins
+  for select to authenticated
+  using (user_id = auth.uid() or public.is_admin());
+
+-- Só quem já é admin pode promover/rebaixar administradores.
+-- O PRIMEIRO admin entra pelo SQL Editor (ver README.md), que ignora RLS.
+create policy "admins_admin_all" on public.admins
+  for all to authenticated
+  using (public.is_admin())
+  with check (public.is_admin());
+
+-- --- coupons ----------------------------------------------------------------
+-- Sem política para anon/cliente: público não lista nem lê cupons. Só admin
+-- gerencia; validação de código é feita pelo servidor (service_role/RPC).
+create policy "coupons_admin_all" on public.coupons
+  for all to authenticated
+  using (public.is_admin())
+  with check (public.is_admin());
+
+-- ----------------------------------------------------------------------------
+-- 4. Privilégios (grants) — RLS só filtra linhas; o acesso à tabela é daqui
+-- ----------------------------------------------------------------------------
+-- Visitante (anon) só pode ler produtos; nada de orders/customers/admins.
+revoke all on public.orders, public.customers, public.admins, public.coupons from anon;
+grant select on public.products to anon;
+
+-- Cliente logado: as políticas acima limitam às próprias linhas.
+grant select, insert, update, delete on public.products  to authenticated;
+grant select, insert, update, delete on public.customers to authenticated;
+grant select, update, delete on public.orders             to authenticated;
+grant select, insert, update, delete on public.admins    to authenticated;
+-- authenticated só alcança cupons se for admin (política coupons_admin_all).
+grant select, insert, update, delete on public.coupons   to authenticated;
+
+-- Servidor (service_role) ignora RLS: é a chave secreta do backend.
+-- NUNCA colocar a service_role key no front-end / em variável VITE_*.
+grant all on public.products, public.customers, public.orders, public.admins, public.coupons to service_role;
+
+
+-- ----------------------------------------------------------------------------
+-- 5. RPCs transacionais (somente service_role / backend)
+-- ----------------------------------------------------------------------------
+-- Estas funções são SECURITY DEFINER e fazem, numa única transação:
+-- validar produtos/estoque/cupom, baixar estoque, debitar/creditar cashback,
+-- contar uso do cupom e inserir o pedido. Se qualquer passo falhar, nada é
+-- gravado. EXECUTE é revogado de public/anon/authenticated: só o backend
+-- (service_role, após validar o JWT e passar o uid verificado) pode chamar.
+-- O cliente nunca chama a RPC direto, então não consegue forjar customer_id.
+
+create or replace function public.create_order_transaction(
+  p_customer_id uuid,
+  p_order_id text,
+  p_items jsonb,
+  p_payment_method text,
+  p_delivery_option text,
+  p_address jsonb,
+  p_coupon_code text default null,
+  p_use_cashback boolean default true,
+  p_tracking_code text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_customer public.customers%rowtype;
+  v_coupon public.coupons%rowtype;
+  v_item jsonb;
+  v_product public.products%rowtype;
+  v_product_id text;
+  v_quantity integer;
+  v_unit_price numeric(12,2);
+  v_subtotal numeric(12,2) := 0;
+  v_shipping numeric(12,2);
+  v_discount numeric(12,2) := 0;
+  v_cashback_used numeric(12,2) := 0;
+  v_cashback_earned numeric(12,2) := 0;
+  v_points_earned integer := 0;
+  v_total numeric(12,2);
+  v_items_snapshot jsonb := '[]'::jsonb;
+  v_coupon_code text := nullif(upper(trim(coalesce(p_coupon_code, ''))), '');
+  v_date text := to_char(now() at time zone 'America/Sao_Paulo', 'YYYY-MM-DD HH24:MI');
+  v_history jsonb;
+  v_order public.orders%rowtype;
+  v_new_cashback numeric(12,2);
+  v_new_points integer;
+begin
+  if p_customer_id is null then
+    raise exception 'CUSTOMER: Cliente não identificado.' using errcode = 'P0001';
+  end if;
+  if p_items is null or jsonb_typeof(p_items) <> 'array'
+     or jsonb_array_length(p_items) = 0 or jsonb_array_length(p_items) > 100 then
+    raise exception 'ITEMS: Itens do pedido inválidos.' using errcode = 'P0001';
+  end if;
+  if p_payment_method not in ('PIX', 'OnDelivery') then
+    raise exception 'PAYMENT: Forma de pagamento inválida.' using errcode = 'P0001';
+  end if;
+  v_shipping := case p_delivery_option
+    when 'Retirada na Loja' then 0
+    when 'Retirada' then 0
+    when 'Entrega Local' then 10.00
+    when 'Transportadora' then 19.90
+    else null
+  end;
+  if v_shipping is null then
+    raise exception 'DELIVERY: Opção de entrega inválida.' using errcode = 'P0001';
+  end if;
+
+  -- Trava o cliente (serializa cashback) e o cupom (serializa limite de uso).
+  select * into v_customer from public.customers
+   where id = p_customer_id for update;
+  if not found then
+    raise exception 'CUSTOMER: Perfil do cliente não encontrado.' using errcode = 'P0001';
+  end if;
+
+  if v_coupon_code is not null then
+    select * into v_coupon from public.coupons
+     where code = v_coupon_code for update;
+    if not found or not v_coupon.is_active
+       or (v_coupon.starts_at is not null and v_coupon.starts_at > now())
+       or (v_coupon.expires_at is not null and v_coupon.expires_at <= now())
+       or (v_coupon.max_redemptions is not null
+           and v_coupon.redemption_count >= v_coupon.max_redemptions) then
+      raise exception 'COUPON: Cupom inválido ou expirado.' using errcode = 'P0001';
+    end if;
+  end if;
+
+  -- Trava os produtos em ordem de id (evita deadlock) e valida estoque.
+  -- Itens repetidos do mesmo produto devem vir somados pelo backend; aqui
+  -- cada linha é conferida contra o estoque já decrementado nesta transação.
+  for v_item in select value from jsonb_array_elements(p_items)
+  loop
+    v_product_id := v_item ->> 'product_id';
+    v_quantity := (v_item ->> 'quantity')::integer;
+    if v_product_id is null or v_quantity is null
+       or v_quantity < 1 or v_quantity > 1000 then
+      raise exception 'ITEMS: Item ou quantidade inválidos no pedido.' using errcode = 'P0001';
+    end if;
+  end loop;
+
+  for v_item in
+    select value from jsonb_array_elements(p_items)
+     order by value ->> 'product_id'
+  loop
+    v_product_id := v_item ->> 'product_id';
+    v_quantity := (v_item ->> 'quantity')::integer;
+
+    select * into v_product from public.products
+     where id = v_product_id for update;
+    if not found or not v_product.is_active then
+      raise exception 'PRODUCT: Produto não encontrado: %.', v_product_id
+        using errcode = 'P0001';
+    end if;
+    if v_quantity > v_product.stock then
+      raise exception 'STOCK: Estoque insuficiente para "%" (disponível: %).',
+        v_product.name, v_product.stock using errcode = 'P0001';
+    end if;
+
+    v_unit_price := case
+      when v_product.promo_price is not null
+       and v_product.promo_price > 0
+       and v_product.promo_price < v_product.price
+      then v_product.promo_price else v_product.price end;
+    v_subtotal := v_subtotal + round(v_unit_price * v_quantity, 2);
+
+    update public.products
+       set stock = stock - v_quantity
+     where id = v_product_id;
+
+    v_items_snapshot := v_items_snapshot || jsonb_build_array(jsonb_build_object(
+      'product', jsonb_build_object(
+        'id', v_product.id,
+        'name', v_product.name,
+        'description', v_product.description,
+        'brand', v_product.brand,
+        'price', v_product.price,
+        'promoPrice', v_product.promo_price,
+        'rating', v_product.rating,
+        'stock', v_product.stock - v_quantity,
+        'category', v_product.category,
+        'code', v_product.code,
+        'image', v_product.image,
+        'reviews', v_product.reviews,
+        'relatedProducts', v_product.related_products
+      ),
+      'quantity', v_quantity
+    ));
+  end loop;
+  v_subtotal := round(v_subtotal, 2);
+
+  if v_coupon_code is not null then
+    if v_subtotal < v_coupon.min_purchase then
+      raise exception 'COUPON: Compra mínima para este cupom é R$ %.',
+        to_char(v_coupon.min_purchase, 'FM999999990.00') using errcode = 'P0001';
+    end if;
+    v_discount := case v_coupon.discount_type
+      when 'percent' then round(v_subtotal * v_coupon.value / 100, 2)
+      else v_coupon.value end;
+    v_discount := least(v_discount, v_subtotal);
+    update public.coupons
+       set redemption_count = redemption_count + 1
+     where code = v_coupon_code;
+  end if;
+
+  if coalesce(p_use_cashback, true) then
+    v_cashback_used := least(
+      v_customer.cashback,
+      greatest(0, v_subtotal + v_shipping - v_discount)
+    );
+  end if;
+  v_total := round(greatest(0,
+    v_subtotal + v_shipping - v_discount - v_cashback_used), 2);
+  v_cashback_earned := round(v_subtotal * 0.05, 2);
+  v_points_earned := floor(v_subtotal / 5)::integer;
+
+  v_new_cashback := round(
+    v_customer.cashback - v_cashback_used + v_cashback_earned, 2);
+  v_new_points := v_customer.loyalty_points + v_points_earned;
+  update public.customers
+     set cashback = v_new_cashback,
+         loyalty_points = v_new_points
+   where id = p_customer_id;
+
+  v_history := jsonb_build_array(jsonb_build_object(
+    'status', 'Pendente',
+    'date', v_date,
+    'description', case
+      when v_coupon_code is not null
+        then 'Pedido recebido (cupom ' || v_coupon_code ||
+             ' aplicado). Aguardando processamento de pagamento.'
+      else 'Pedido recebido e aguardando processamento de pagamento.'
+    end
+  ));
+
+  insert into public.orders (
+    id, customer_id, date, items, total, status, payment_method,
+    delivery_option, address, tracking_code, status_history,
+    pix_confirmed, coupon_code, subtotal, shipping_cost, coupon_discount,
+    cashback_used, cashback_earned, loyalty_points_earned, payment_status
+  ) values (
+    p_order_id, p_customer_id, v_date, v_items_snapshot, v_total, 'Pendente',
+    p_payment_method, p_delivery_option, coalesce(p_address, '{}'::jsonb),
+    p_tracking_code, v_history, false, v_coupon_code, v_subtotal, v_shipping,
+    v_discount, v_cashback_used, v_cashback_earned, v_points_earned,
+    case when v_total = 0 then 'paid'
+         when p_payment_method = 'OnDelivery' then 'on_delivery'
+         else 'pending' end
+  )
+  returning * into v_order;
+
+  if v_total = 0 then
+    update public.orders
+       set pix_confirmed = (p_payment_method = 'PIX'), paid_at = now()
+     where id = p_order_id
+     returning * into v_order;
+  end if;
+
+  return jsonb_build_object(
+    'order', to_jsonb(v_order),
+    'cashback_balance', v_new_cashback,
+    'loyalty_points_balance', v_new_points
+  );
+end;
+$$;
+
+revoke all on function public.create_order_transaction(
+  uuid, text, jsonb, text, text, jsonb, text, boolean, text
+) from public, anon, authenticated;
+grant execute on function public.create_order_transaction(
+  uuid, text, jsonb, text, text, jsonb, text, boolean, text
+) to service_role;
+
+-- Confirma pagamento PIX (webhook Mercado Pago aprovado ou admin manual).
+-- Idempotente: confirmar de novo não duplica histórico nem muda paid_at.
+create or replace function public.confirm_pix_payment(
+  p_order_id text,
+  p_payment_id text default null,
+  p_provider text default 'mercado_pago'
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_order public.orders%rowtype;
+  v_date text := to_char(now() at time zone 'America/Sao_Paulo', 'YYYY-MM-DD HH24:MI');
+begin
+  select * into v_order from public.orders where id = p_order_id for update;
+  if not found then
+    raise exception 'ORDER: Pedido não encontrado.' using errcode = 'P0001';
+  end if;
+  if v_order.pix_confirmed and v_order.payment_status in ('approved', 'paid') then
+    return to_jsonb(v_order);
+  end if;
+  if v_order.reversed_at is not null then
+    raise exception 'ORDER: Pedido estornado/cancelado não pode ser confirmado.'
+      using errcode = 'P0001';
+  end if;
+
+  update public.orders
+     set pix_confirmed = true,
+         payment_status = 'approved',
+         payment_provider = coalesce(p_provider, payment_provider),
+         payment_id = coalesce(p_payment_id, payment_id),
+         paid_at = coalesce(paid_at, now()),
+         status = case when status = 'Pendente' then 'Preparando' else status end,
+         status_history = coalesce(status_history, '[]'::jsonb) ||
+           jsonb_build_array(jsonb_build_object(
+             'status', case when status = 'Pendente' then 'Preparando' else status end,
+             'date', v_date,
+             'description', 'Pagamento PIX confirmado. Iniciando separação dos itens.'
+           ))
+   where id = p_order_id
+   returning * into v_order;
+  return to_jsonb(v_order);
+end;
+$$;
+
+revoke all on function public.confirm_pix_payment(text, text, text)
+  from public, anon, authenticated;
+grant execute on function public.confirm_pix_payment(text, text, text)
+  to service_role;
+
+-- Estorna pedido não despachado (PIX rejeitado/cancelado/expirado, falha ao
+-- criar cobrança): devolve estoque, cashback usado, retira cashback/pontos
+-- ganhos (sem deixar saldo negativo) e libera o uso do cupom. Idempotente
+-- via reversed_at. Pedido Enviado/Entregue não é estornado automaticamente.
+create or replace function public.reverse_order_transaction(
+  p_order_id text,
+  p_payment_status text default 'cancelled',
+  p_reason text default 'Pagamento não concluído.'
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_order public.orders%rowtype;
+  v_item jsonb;
+  v_date text := to_char(now() at time zone 'America/Sao_Paulo', 'YYYY-MM-DD HH24:MI');
+begin
+  if p_payment_status not in ('rejected','cancelled','refunded','charged_back') then
+    raise exception 'PAYMENT: Status de estorno inválido.' using errcode = 'P0001';
+  end if;
+  select * into v_order from public.orders where id = p_order_id for update;
+  if not found then
+    raise exception 'ORDER: Pedido não encontrado.' using errcode = 'P0001';
+  end if;
+  if v_order.reversed_at is not null then
+    return to_jsonb(v_order);
+  end if;
+  if v_order.status in ('Enviado', 'Entregue') then
+    -- Só registra o status do pagamento; estoque/cashback exigem tratativa manual.
+    update public.orders
+       set payment_status = p_payment_status
+     where id = p_order_id
+     returning * into v_order;
+    return to_jsonb(v_order);
+  end if;
+
+  for v_item in select value from jsonb_array_elements(coalesce(v_order.items, '[]'::jsonb))
+  loop
+    update public.products
+       set stock = stock + coalesce((v_item ->> 'quantity')::integer, 0)
+     where id = v_item -> 'product' ->> 'id';
+  end loop;
+
+  if v_order.customer_id is not null then
+    update public.customers
+       set cashback = greatest(0, round(
+             cashback + v_order.cashback_used - v_order.cashback_earned, 2)),
+           loyalty_points = greatest(0,
+             loyalty_points - v_order.loyalty_points_earned)
+     where id = v_order.customer_id;
+  end if;
+
+  if v_order.coupon_code is not null then
+    update public.coupons
+       set redemption_count = greatest(0, redemption_count - 1)
+     where code = v_order.coupon_code;
+  end if;
+
+  update public.orders
+     set payment_status = p_payment_status,
+         pix_confirmed = false,
+         reversed_at = now(),
+         status_history = coalesce(status_history, '[]'::jsonb) ||
+           jsonb_build_array(jsonb_build_object(
+             'status', status,
+             'date', v_date,
+             'description', coalesce(p_reason, 'Pagamento não concluído.') ||
+               ' Estoque e cashback estornados.'
+           ))
+   where id = p_order_id
+   returning * into v_order;
+  return to_jsonb(v_order);
+end;
+$$;
+
+revoke all on function public.reverse_order_transaction(text, text, text)
+  from public, anon, authenticated;
+grant execute on function public.reverse_order_transaction(text, text, text)
+  to service_role;
+
+-- ----------------------------------------------------------------------------
+-- 6. Seed de cupons divulgados na loja + OPCIONAL (comentado) — descomente e ajuste se quiser um produto
+--    de exemplo e/ou promover o primeiro admin por aqui.
+-- ----------------------------------------------------------------------------
+insert into public.coupons (code, discount_type, value, min_purchase, is_active) values
+  ('CAPIBAX', 'percent', 10, 50, true),
+  ('CAPIREI', 'fixed', 15, 100, true),
+  ('VOLTASAULAS', 'percent', 15, 150, true),
+  ('CAPI5', 'percent', 5, 20, true)
+on conflict (code) do nothing;
+--
+-- insert into public.products (id, name, description, brand, price, promo_price, rating, stock, category, code, image)
+-- values ('prod-1', 'Produto de exemplo', 'Descrição de exemplo', 'Marca', 49.90, 39.90, 5.0, 10, 'Material Escolar', 'EX-001', '')
+-- on conflict (id) do nothing;
+--
+-- Promover o primeiro admin (troque pelo UUID real do usuário criado em
+-- Authentication > Users no painel do Supabase):
+-- insert into public.admins (user_id) values ('00000000-0000-0000-0000-000000000000')
+-- on conflict (user_id) do nothing;

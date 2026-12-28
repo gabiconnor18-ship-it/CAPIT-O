@@ -3,9 +3,10 @@ import { useApp } from '../context/AppContext';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   ShoppingCart, Trash2, ArrowLeft, Plus, Minus, Tag, Truck, CreditCard, 
-  ShieldCheck, QrCode, FileText, CheckCircle2, Ticket, Clock, Copy, Check, X, Upload
+  ShieldCheck, QrCode, CheckCircle2, Ticket, Clock, Copy, Check, X
 } from 'lucide-react';
 import { Coupon } from '../types';
+import { clientGetPaymentConfig } from '../supabase';
 
 interface CustomerCartProps {
   onBackToShopping: () => void;
@@ -17,14 +18,14 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
   onNavigateToProfile
 }) => {
   const { 
-    cart, 
-    updateCartQuantity, 
-    removeFromCart, 
-    coupons, 
-    user, 
-    placeOrder, 
-    clearCart,
-    uploadPixReceipt
+    cart,
+    updateCartQuantity,
+    removeFromCart,
+    user,
+    placeOrder,
+    refreshOrders,
+    validateCoupon,
+    clearCart
   } = useApp();
 
   // Navigation state inside cart: 'cart' | 'checkout' | 'success'
@@ -33,11 +34,18 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
   // Checkout choices
   const [selectedAddressId, setSelectedAddressId] = useState(user.addresses[0]?.id || "");
   const [deliveryOption, setDeliveryOption] = useState<string>("Retirada na Loja");
-  const [paymentMethod, setPaymentMethod] = useState<string>("PIX");
+  const [paymentMethod, setPaymentMethod] = useState<string>("OnDelivery");
+  const [pixEnabled, setPixEnabled] = useState<boolean>(false);
+  const [pixConfigLoaded, setPixConfigLoaded] = useState<boolean>(false);
+  const [orderError, setOrderError] = useState("");
+  const [placingOrder, setPlacingOrder] = useState(false);
+  const [checkingPix, setCheckingPix] = useState(false);
   
   // Coupon state
   const [couponInput, setCouponInput] = useState("");
   const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
+  const [couponDiscount, setCouponDiscount] = useState(0);
+  const [validatingCoupon, setValidatingCoupon] = useState(false);
   const [couponError, setCouponError] = useState("");
   const [couponSuccess, setCouponSuccess] = useState(false);
 
@@ -56,59 +64,28 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
   const [pixStatus, setPixStatus] = useState<'pending' | 'success'>('pending');
   const [copiedPix, setCopiedPix] = useState(false);
 
-  const [receiptFile, setReceiptFile] = useState<File | null>(null);
-  const [receiptBase64, setReceiptBase64] = useState<string>("");
-  const [isUploading, setIsUploading] = useState(false);
-  const [isDragOver, setIsDragOver] = useState(false);
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      setReceiptFile(file);
-      
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          setReceiptBase64(reader.result);
+  // PIX só é oferecido se o Mercado Pago estiver configurado no servidor.
+  useEffect(() => {
+    let cancelled = false;
+    clientGetPaymentConfig()
+      .then(cfg => {
+        if (cancelled) return;
+        setPixEnabled(cfg.pixEnabled);
+        setPixConfigLoaded(true);
+        if (cfg.pixEnabled) setPaymentMethod("PIX");
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPixEnabled(false);
+          setPixConfigLoaded(true);
         }
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragOver(false);
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      const file = e.dataTransfer.files[0];
-      setReceiptFile(file);
-      
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          setReceiptBase64(reader.result);
-        }
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
-  const handleUploadReceipt = async () => {
-    if (!placedOrder || !receiptBase64) return;
-    setIsUploading(true);
-    try {
-      await uploadPixReceipt(placedOrder.id, receiptBase64);
-      setPixStatus('success');
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setIsUploading(false);
-    }
-  };
+      });
+    return () => { cancelled = true; };
+  }, []);
 
   // Countdown timer effect for PIX payment modal
   useEffect(() => {
-    if (!showPaymentModal || pixStatus !== 'pending' || paymentMethod !== 'PIX') return;
+    if (!showPaymentModal || pixStatus !== 'pending' || placedOrder?.paymentMethod !== 'PIX') return;
     
     const timer = setInterval(() => {
       setPixTimer(prev => {
@@ -121,7 +98,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
     }, 1000);
     
     return () => clearInterval(timer);
-  }, [showPaymentModal, pixStatus, paymentMethod]);
+  }, [showPaymentModal, pixStatus, placedOrder]);
 
   const formatTime = (seconds: number) => {
     const m = Math.floor(seconds / 60).toString().padStart(2, '0');
@@ -141,70 +118,111 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
     return 0.00; // Retirada
   };
 
-  // Coupon calculation
-  const getCouponDiscount = () => {
-    if (!appliedCoupon) return 0;
-    if (subtotal < appliedCoupon.minPurchase) return 0;
-    if (appliedCoupon.discountType === 'percent') {
-      return subtotal * (appliedCoupon.value / 100);
-    } else {
-      return appliedCoupon.value;
-    }
-  };
-
   const shippingCost = getShippingCost();
-  const discountCost = getCouponDiscount();
-  const cashbackAvailable = user.cashback;
+  // Desconto vem da validação no servidor (prévia); o valor definitivo é o
+  // total retornado pelo servidor ao criar o pedido.
+  const discountCost = appliedCoupon ? couponDiscount : 0;
+  const cashbackAvailable = Math.min(
+    user.cashback,
+    Math.max(0, subtotal + shippingCost - discountCost)
+  );
   const finalTotal = Math.max(0, subtotal + shippingCost - discountCost - cashbackAvailable);
 
-  const handleApplyCoupon = () => {
+  const handleApplyCoupon = async () => {
     setCouponError("");
     setCouponSuccess(false);
     const code = couponInput.trim().toUpperCase();
-    
     if (!code) {
       setCouponError("Por favor, insira o código de um cupom.");
       return;
     }
-
-    const found = coupons.find(c => c.code.toUpperCase() === code);
-    if (!found) {
-      setCouponError("Cupom inválido ou expirado.");
-      return;
+    setValidatingCoupon(true);
+    try {
+      const result = await validateCoupon(code);
+      setAppliedCoupon(result.coupon);
+      setCouponDiscount(result.discount);
+      setCouponSuccess(true);
+    } catch (err: any) {
+      setAppliedCoupon(null);
+      setCouponDiscount(0);
+      setCouponError(err?.message || "Cupom inválido ou expirado.");
+    } finally {
+      setValidatingCoupon(false);
     }
-    if (!found.isActive) {
-      setCouponError("Esse cupom não está ativo.");
-      return;
-    }
-    if (subtotal < found.minPurchase) {
-      setCouponError(`Compra mínima para este cupom é R$ ${found.minPurchase.toFixed(2)}.`);
-      return;
-    }
-
-    setAppliedCoupon(found);
-    setCouponSuccess(true);
   };
 
   const handleRemoveCoupon = () => {
     setAppliedCoupon(null);
+    setCouponDiscount(0);
     setCouponSuccess(false);
     setCouponInput("");
   };
 
-  const handleFinalizeOrder = () => {
-    // Generate order through Context
-    const order = placeOrder(
-      paymentMethod,
-      deliveryOption,
-      selectedAddressId,
-      appliedCoupon?.code || null
-    );
-    setPlacedOrder(order);
-    setPixTimer(600); // Reset timer to 10 minutes
-    setPixStatus('pending'); // Reset PIX status to pending
-    setCopiedPix(false); // Reset copied state
-    setShowPaymentModal(true); // Open the Payment Modal overlay!
-    setCartStep('success');
+  // Carrinho mudou: a prévia do desconto pode ficar velha — revalida.
+  useEffect(() => {
+    if (!appliedCoupon || cart.length === 0) return;
+    let cancelled = false;
+    validateCoupon(appliedCoupon.code)
+      .then(result => {
+        if (!cancelled) setCouponDiscount(result.discount);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAppliedCoupon(null);
+          setCouponDiscount(0);
+          setCouponSuccess(false);
+          setCouponError("O cupom não é mais válido para este carrinho.");
+        }
+      });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subtotal]);
+
+  const handleFinalizeOrder = async () => {
+    setOrderError("");
+    setPlacingOrder(true);
+    try {
+      const order = await placeOrder(
+        paymentMethod,
+        deliveryOption,
+        selectedAddressId,
+        appliedCoupon?.code || null
+      );
+      setPlacedOrder(order);
+      const expiresAt = order.pixExpiresAt ? Date.parse(order.pixExpiresAt) : NaN;
+      setPixTimer(
+        Number.isNaN(expiresAt)
+          ? 1800
+          : Math.max(0, Math.floor((expiresAt - Date.now()) / 1000))
+      );
+      setPixStatus(order.pixConfirmed ? 'success' : 'pending');
+      setCopiedPix(false);
+      setShowPaymentModal(true);
+      setCartStep('success');
+    } catch (err: any) {
+      // Servidor recusou (login, PIX indisponível, estoque, cupom...):
+      // carrinho intacto e mensagem honesta na tela.
+      setOrderError(err?.message || "Não foi possível finalizar o pedido. Tente novamente.");
+    } finally {
+      setPlacingOrder(false);
+    }
+  };
+
+  const handleCheckPixPayment = async () => {
+    if (!placedOrder) return;
+    setCheckingPix(true);
+    try {
+      const orders = await refreshOrders();
+      const updated = orders.find(o => o.id === placedOrder.id);
+      if (updated) {
+        setPlacedOrder(updated);
+        if (updated.pixConfirmed) setPixStatus('success');
+      }
+    } catch {
+      // Mantém "aguardando": webhook confirma quando o MP aprovar.
+    } finally {
+      setCheckingPix(false);
+    }
   };
 
   // Helper formatters
@@ -372,7 +390,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                         <div className="relative flex-1">
                           <input
                             type="text"
-                            placeholder="Ex: CAPIBAX"
+                            placeholder="Digite o código do cupom"
                             value={couponInput}
                             onChange={(e) => { setCouponInput(e.target.value); setCouponError(""); }}
                             className="w-full bg-gray-50 dark:bg-gray-900 border border-slate-100 dark:border-gray-700 px-3 py-2 rounded-xl text-xs text-gray-900 dark:text-white placeholder-gray-400 uppercase outline-none focus:ring-1 focus:ring-blue-500"
@@ -381,9 +399,10 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                         </div>
                         <button
                           onClick={handleApplyCoupon}
-                          className="bg-[#1565C0] hover:bg-[#1565C0]/90 text-white font-semibold text-xs px-4 rounded-xl cursor-pointer transition-all"
+                          disabled={validatingCoupon}
+                          className="bg-[#1565C0] hover:bg-[#1565C0]/90 disabled:opacity-50 text-white font-semibold text-xs px-4 rounded-xl cursor-pointer transition-all"
                         >
-                          Aplicar
+                          {validatingCoupon ? "Validando..." : "Aplicar"}
                         </button>
                       </div>
                     )}
@@ -409,7 +428,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                     </div>
 
                     <p className="text-[9px] text-gray-400 font-medium leading-none">
-                      Seu saldo anterior de R$ {cashbackAvailable.toFixed(2)} de cashback foi usado integralmente!
+                      Prévia: até R$ {cashbackAvailable.toFixed(2)} do seu cashback será abatido; o servidor confirma o total final.
                     </p>
                   </div>
 
@@ -521,11 +540,12 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
 
                 <div className="grid grid-cols-2 gap-2 pb-2">
                   {[
-                    { id: "PIX", label: "PIX (5% Desc)", icon: "⚡" },
+                    { id: "PIX", label: pixEnabled ? "PIX" : "PIX (indisponível)", icon: "⚡" },
                     { id: "OnDelivery", label: "Na Entrega", icon: "💵" }
                   ].map(pay => (
                     <button
                       key={pay.id}
+                      disabled={pay.id === "PIX" && !pixEnabled}
                       onClick={() => setPaymentMethod(pay.id)}
                       className={`py-2 px-3 rounded-xl border font-bold text-xs flex flex-col items-center gap-1 cursor-pointer transition-all ${
                         paymentMethod === pay.id
@@ -541,15 +561,17 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
 
                 {/* Sub-form based on choice */}
                 <div className="p-3 bg-gray-50 dark:bg-gray-900/60 rounded-xl border border-gray-150 dark:border-gray-850">
-                  {paymentMethod === 'PIX' && (
+                  {paymentMethod === 'PIX' && pixEnabled && (
                     <div className="text-center space-y-2 py-1">
-                      <div className="bg-emerald-100 text-emerald-800 text-[10px] font-black px-2 py-0.5 rounded-full inline-block">
-                        ⚡ PIX CAPI-RÁPIDO COM 5% DE DESCONTO EXCLUSIVO!
-                      </div>
                       <p className="text-xs text-gray-600 dark:text-gray-300 leading-snug">
-                        O código QR Code PIX e chave copy-paste serão exibidos após clicar em "Finalizar Pedido" para sua total comodidade.
+                        Ao finalizar, geramos um QR Code PIX do Mercado Pago com o valor exato do pedido. A confirmação é automática após o pagamento.
                       </p>
                     </div>
+                  )}
+                  {!pixEnabled && pixConfigLoaded && (
+                    <p className="text-center text-[11px] text-amber-700 dark:text-amber-400 font-semibold py-1">
+                      Pagamento PIX indisponível no momento — escolha pagar na entrega/retirada.
+                    </p>
                   )}
 
                   {paymentMethod === 'OnDelivery' && (
@@ -596,18 +618,12 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                     </div>
                   )}
 
-                  {paymentMethod === 'PIX' && (
-                    <div className="flex justify-between text-emerald-600 dark:text-emerald-400 font-extrabold">
-                      <span>Desconto 5% PIX</span>
-                      <span>- R$ {(finalTotal * 0.05).toFixed(2)}</span>
-                    </div>
-                  )}
                 </div>
 
                 <div className="flex justify-between text-base font-semibold text-gray-900 dark:text-white">
                   <span>Total Geral</span>
                   <span className="text-lg font-bold text-[#1565C0] dark:text-blue-400">
-                    R$ {(paymentMethod === 'PIX' ? finalTotal * 0.95 : finalTotal).toFixed(2)}
+                    R$ {finalTotal.toFixed(2)}
                   </span>
                 </div>
 
@@ -615,13 +631,22 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                   🎁 <strong>Sua recompensa de fidelidade:</strong> Ao finalizar este pedido, você ganhará <strong>R$ {(subtotal * 0.05).toFixed(2)}</strong> de Capitão Cashback para usar na próxima compra, além de <strong>{Math.floor(subtotal / 5)} pontos</strong> de fidelidade!
                 </div>
 
+                {orderError && (
+                  <p className="text-[11px] text-red-600 dark:text-red-400 font-bold bg-red-50 dark:bg-red-950/20 border border-red-100 dark:border-red-900/40 rounded-xl p-2.5">
+                    {orderError}
+                  </p>
+                )}
                 <button
                   onClick={handleFinalizeOrder}
-                  className="w-full bg-[#1565C0] hover:bg-[#1565C0]/90 text-white font-semibold py-3 rounded-xl text-xs sm:text-sm text-center shadow-xs cursor-pointer transition-all flex items-center justify-center gap-2 active:scale-95"
+                  disabled={placingOrder}
+                  className="w-full bg-[#1565C0] hover:bg-[#1565C0]/90 disabled:opacity-50 text-white font-semibold py-3 rounded-xl text-xs sm:text-sm text-center shadow-xs cursor-pointer transition-all flex items-center justify-center gap-2 active:scale-95"
                 >
                   <ShieldCheck className="w-5 h-5 text-[#FBC02D]" />
-                  <span>Confirmar e Finalizar Pedido</span>
+                  <span>{placingOrder ? "Registrando pedido..." : "Confirmar e Finalizar Pedido"}</span>
                 </button>
+                <p className="text-[9px] text-gray-400 text-center">
+                  Total final confirmado pelo servidor ao registrar o pedido.
+                </p>
               </div>
             </div>
           </motion.div>
@@ -639,10 +664,12 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
             <div className="space-y-2">
               <CheckCircle2 className="w-16 h-16 text-emerald-600 mx-auto" />
               <h2 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white tracking-tight">
-                Pedido Confirmado com Sucesso! 🎉
+                Pedido Registrado! 🎉
               </h2>
               <p className="text-xs text-gray-500 dark:text-gray-400">
-                Seu pagamento foi integrado e recebido com sucesso pela Capitão Embalagens.
+                {placedOrder.paymentMethod === 'PIX' && !placedOrder.pixConfirmed
+                  ? "Falta só pagar o PIX abaixo para confirmarmos o pagamento."
+                  : "Seu pedido foi registrado no servidor da Capitão Embalagens."}
               </p>
             </div>
 
@@ -665,71 +692,54 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                 <span className="font-bold text-[#1565C0] dark:text-blue-400">{placedOrder.trackingCode}</span>
               </div>
               <div className="border-t border-gray-200 dark:border-gray-800 pt-2.5 flex justify-between font-mono font-bold text-sm text-gray-900 dark:text-white">
-                <span>Total Pago:</span>
+                <span>Total do Pedido:</span>
                 <span>R$ {placedOrder.total.toFixed(2)}</span>
               </div>
             </div>
 
-            {/* Interactive PIX QR Code Box if PIX selected */}
-            {placedOrder.paymentMethod === 'PIX' && (
+            {/* PIX real do Mercado Pago (QR gerado pelo servidor) */}
+            {placedOrder.paymentMethod === 'PIX' && !placedOrder.pixConfirmed && (
               <div className="bg-emerald-50/50 dark:bg-emerald-950/20 p-5 rounded-2xl border border-emerald-100 space-y-4">
                 <div className="text-center space-y-1">
                   <h4 className="text-xs font-bold text-emerald-800 dark:text-emerald-400 flex items-center justify-center gap-1">
                     <QrCode className="w-4 h-4" />
-                    PAGAMENTO PIX CAPI-RÁPIDO
+                    PAGAMENTO PIX — MERCADO PAGO
                   </h4>
                   <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-snug">
-                    Aponte a câmera do seu celular para o QR Code abaixo ou copie a chave PIX Copie e Cole.
+                    Aponte a câmera do seu celular para o QR Code ou copie o código PIX copia e cola.
                   </p>
                 </div>
-
-                {/* Simulated QR Code SVG graphic */}
-                <div className="w-36 h-36 mx-auto bg-white p-2 rounded-xl shadow-xs border border-gray-100 flex items-center justify-center relative group">
-                  <svg className="w-full h-full" viewBox="0 0 100 100">
-                    {/* Abstract QR code layout */}
-                    <rect x="5" y="5" width="20" height="20" fill="#0f172a" />
-                    <rect x="9" y="9" width="12" height="12" fill="#ffffff" />
-                    <rect x="75" y="5" width="20" height="20" fill="#0f172a" />
-                    <rect x="79" y="9" width="12" height="12" fill="#ffffff" />
-                    <rect x="5" y="75" width="20" height="20" fill="#0f172a" />
-                    <rect x="9" y="79" width="12" height="12" fill="#ffffff" />
-                    
-                    {/* Simulated random blocks */}
-                    <rect x="35" y="10" width="10" height="5" fill="#0f172a" />
-                    <rect x="55" y="5" width="10" height="15" fill="#0f172a" />
-                    <rect x="35" y="25" width="15" height="10" fill="#0f172a" />
-                    <rect x="60" y="30" width="10" height="10" fill="#0f172a" />
-                    <rect x="10" y="35" width="15" height="15" fill="#0f172a" />
-                    <rect x="30" y="50" width="25" height="5" fill="#0f172a" />
-                    <rect x="10" y="60" width="5" height="10" fill="#0f172a" />
-                    <rect x="35" y="65" width="15" height="20" fill="#0f172a" />
-                    <rect x="60" y="60" width="20" height="10" fill="#0f172a" />
-                    <rect x="75" y="45" width="15" height="15" fill="#0f172a" />
-                    <rect x="75" y="75" width="10" height="10" fill="#0f172a" />
-                  </svg>
-                  {/* Capivara mascot logo overlaying center of QR Code */}
-                  <span className="absolute bg-white px-1 py-0.5 rounded-md border border-gray-200 text-xs shadow-xs leading-none select-none">🦫</span>
-                </div>
-
-                <div className="space-y-1.5">
-                  <input 
-                    type="text" 
-                    readOnly 
-                    value="00020126580014br.gov.bcb.pix0136capi-8839-49fa-a387-capi-key520400005303986540510.005802BR5917CapitaoEmbalagens6009SaoPaulo62070503***6304CAPI"
-                    className="w-full bg-white dark:bg-gray-900 border border-emerald-100 dark:border-emerald-950 px-3 py-2 rounded-xl text-[9px] font-mono text-center outline-none select-all"
+                {placedOrder.pixQrCodeBase64 ? (
+                  <img
+                    src={`data:image/png;base64,${placedOrder.pixQrCodeBase64}`}
+                    alt="QR Code PIX do Mercado Pago"
+                    className="w-44 h-44 mx-auto bg-white p-2 rounded-xl shadow-xs border border-gray-100"
                   />
-                  <button 
-                    onClick={(e) => {
-                      navigator.clipboard.writeText("00020126580014br.gov.bcb.pix0136capi-8839-49fa-a387-capi-key520400005303986540510.005802BR5917CapitaoEmbalagens6009SaoPaulo62070503***6304CAPI");
-                      const btn = e.currentTarget;
-                      btn.innerText = "✓ CHAVE COPIADA COM SUCESSO!";
-                      setTimeout(() => btn.innerText = "COPIAR CHAVE COPIE E COLE", 3000);
-                    }}
-                    className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 rounded-xl text-[10px] uppercase cursor-pointer"
-                  >
-                    COPIAR CHAVE COPIE E COLE
-                  </button>
-                </div>
+                ) : (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-400 font-semibold text-center">
+                    QR Code não retornado pelo Mercado Pago. Use o código copia e cola abaixo ou fale com a loja.
+                  </p>
+                )}
+                {placedOrder.pixQrCode && (
+                  <div className="space-y-1.5">
+                    <input
+                      type="text"
+                      readOnly
+                      value={placedOrder.pixQrCode}
+                      className="w-full bg-white dark:bg-gray-900 border border-emerald-100 dark:border-emerald-950 px-3 py-2 rounded-xl text-[9px] font-mono text-center outline-none select-all"
+                    />
+                    <button
+                      onClick={() => {
+                        navigator.clipboard.writeText(placedOrder.pixQrCode);
+                        setCopiedPix(true);
+                        setTimeout(() => setCopiedPix(false), 3000);
+                      }}
+                      className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 rounded-xl text-[10px] uppercase cursor-pointer"
+                    >
+                      {copiedPix ? "✓ CÓDIGO COPIADO!" : "COPIAR CÓDIGO PIX"}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -793,161 +803,84 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
 
               {placedOrder.paymentMethod === 'PIX' ? (
                 <div className="space-y-4">
-                  {/* Pix Info / Status Header */}
                   <div className="p-3 bg-blue-50/60 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/45 rounded-2xl flex flex-col items-center justify-center space-y-1">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#1565C0] dark:text-blue-400 animate-pulse">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#1565C0] dark:text-blue-400">
                       <Clock className="w-3.5 h-3.5" />
-                      <span>AGUARDANDO PAGAMENTO PIX</span>
+                      <span>{pixStatus === 'success' ? 'PAGAMENTO PIX CONFIRMADO' : 'AGUARDANDO PAGAMENTO PIX'}</span>
                     </div>
-                    <p className="text-[10px] text-gray-500 dark:text-gray-400">
-                      Chave PIX expira em: <span className="font-mono font-bold text-red-500">{formatTime(pixTimer)}</span>
-                    </p>
+                    {pixStatus === 'pending' && (
+                      <p className="text-[10px] text-gray-500 dark:text-gray-400">
+                        QR Code expira em: <span className="font-mono font-bold text-red-500">{formatTime(pixTimer)}</span>
+                      </p>
+                    )}
                   </div>
 
                   {pixStatus === 'pending' ? (
                     <>
-                      {/* Pix QR Code */}
-                      <div className="w-44 h-44 mx-auto bg-white p-2.5 rounded-2xl shadow-xs border border-gray-150 flex items-center justify-center relative">
-                        <svg className="w-full h-full" viewBox="0 0 100 100">
-                          <rect x="5" y="5" width="20" height="20" fill="#0f172a" />
-                          <rect x="9" y="9" width="12" height="12" fill="#ffffff" />
-                          <rect x="75" y="5" width="20" height="20" fill="#0f172a" />
-                          <rect x="79" y="9" width="12" height="12" fill="#ffffff" />
-                          <rect x="5" y="75" width="20" height="20" fill="#0f172a" />
-                          <rect x="9" y="79" width="12" height="12" fill="#ffffff" />
-                          
-                          <rect x="35" y="10" width="10" height="5" fill="#0f172a" />
-                          <rect x="55" y="5" width="10" height="15" fill="#0f172a" />
-                          <rect x="35" y="25" width="15" height="10" fill="#0f172a" />
-                          <rect x="60" y="30" width="10" height="10" fill="#0f172a" />
-                          <rect x="10" y="35" width="15" height="15" fill="#0f172a" />
-                          <rect x="30" y="50" width="25" height="5" fill="#0f172a" />
-                          <rect x="10" y="60" width="5" height="10" fill="#0f172a" />
-                          <rect x="35" y="65" width="15" height="20" fill="#0f172a" />
-                          <rect x="60" y="60" width="20" height="10" fill="#0f172a" />
-                          <rect x="75" y="45" width="15" height="15" fill="#0f172a" />
-                          <rect x="75" y="75" width="10" height="10" fill="#0f172a" />
-                        </svg>
-                        <span className="absolute bg-white px-1.5 py-0.5 rounded-lg border border-gray-200 text-sm shadow-xs leading-none select-none">🦫</span>
-                      </div>
-
-                      {/* Pix Key Copier */}
-                      <div className="space-y-2">
-                        <p className="text-[10px] text-gray-500 dark:text-gray-400">
-                          Copie o código abaixo e cole no aplicativo do seu banco:
+                      {placedOrder.pixQrCodeBase64 ? (
+                        <img
+                          src={`data:image/png;base64,${placedOrder.pixQrCodeBase64}`}
+                          alt="QR Code PIX do Mercado Pago"
+                          className="w-48 h-48 mx-auto bg-white p-2.5 rounded-2xl shadow-xs border border-gray-150"
+                        />
+                      ) : (
+                        <p className="text-[11px] text-amber-700 dark:text-amber-400 font-semibold">
+                          QR Code não retornado pelo Mercado Pago. Use o código copia e cola abaixo.
                         </p>
-                        <div className="flex gap-1.5">
-                          <input
-                            type="text"
-                            readOnly
-                            value={`00020126580014br.gov.bcb.pix0136capi-8839-49fa-a387-capi-key52040000530398654${placedOrder.total.toFixed(2).length.toString().padStart(2, '0')}${placedOrder.total.toFixed(2)}5802BR5917CapitaoEmbalagens6009SaoPaulo62070503***6304CAPI`}
-                            className="flex-1 bg-gray-50 dark:bg-gray-850 border border-gray-200 dark:border-gray-800 px-3 py-2.5 rounded-xl text-[9px] font-mono outline-none select-all text-gray-600 dark:text-gray-300"
-                          />
-                          <button
-                            onClick={() => {
-                              navigator.clipboard.writeText(`00020126580014br.gov.bcb.pix0136capi-8839-49fa-a387-capi-key52040000530398654${placedOrder.total.toFixed(2).length.toString().padStart(2, '0')}${placedOrder.total.toFixed(2)}5802BR5917CapitaoEmbalagens6009SaoPaulo62070503***6304CAPI`);
-                              setCopiedPix(true);
-                              setTimeout(() => setCopiedPix(false), 3000);
-                            }}
-                            className="bg-[#1565C0] hover:bg-[#1565C0]/90 text-white p-2.5 rounded-xl cursor-pointer flex items-center justify-center transition-all shrink-0"
-                            title="Copiar PIX"
-                          >
-                            {copiedPix ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                          </button>
+                      )}
+                      {placedOrder.pixQrCode && (
+                        <div className="space-y-2">
+                          <p className="text-[10px] text-gray-500 dark:text-gray-400">
+                            Ou copie o código PIX e cole no aplicativo do seu banco:
+                          </p>
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              readOnly
+                              value={placedOrder.pixQrCode}
+                              className="flex-1 bg-gray-50 dark:bg-gray-850 border border-gray-200 dark:border-gray-800 px-3 py-2.5 rounded-xl text-[9px] font-mono outline-none select-all text-gray-600 dark:text-gray-300"
+                            />
+                            <button
+                              onClick={() => {
+                                navigator.clipboard.writeText(placedOrder.pixQrCode);
+                                setCopiedPix(true);
+                                setTimeout(() => setCopiedPix(false), 3000);
+                              }}
+                              className="bg-[#1565C0] hover:bg-[#1565C0]/90 text-white p-2.5 rounded-xl cursor-pointer flex items-center justify-center transition-all shrink-0"
+                              title="Copiar código PIX"
+                            >
+                              {copiedPix ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                            </button>
+                          </div>
                         </div>
-                      </div>
-
-                      {/* Bank Details section */}
-                      <div className="bg-slate-50 dark:bg-gray-850 p-3 rounded-2xl border border-gray-150 dark:border-gray-800 text-left text-[11px] space-y-2">
-                        <p className="font-extrabold text-gray-700 dark:text-gray-300 uppercase tracking-wider text-[9px]">Dados da Conta de Destino</p>
-                        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-gray-600 dark:text-gray-400">
-                          <div><strong>Favorecido:</strong> Capitão Embalagens Ltda.</div>
-                          <div><strong>Banco:</strong> Banco do Brasil (001)</div>
-                          <div><strong>Agência:</strong> 3420-7</div>
-                          <div><strong>Conta Corrente:</strong> 88394-5</div>
-                          <div className="col-span-2 mt-1"><strong>CNPJ (Chave Pix):</strong> 48.839.492/0001-83</div>
-                        </div>
-                      </div>
-
-                      {/* Receipt Upload section */}
-                      <div className="space-y-2 text-left">
-                        <p className="text-[10px] text-gray-500 dark:text-gray-400 font-bold">
-                          Anexe o comprovante bancário do PIX para análise:
-                        </p>
-                        <div 
-                          onDragOver={(e) => { e.preventDefault(); setIsDragOver(true); }}
-                          onDragLeave={() => setIsDragOver(false)}
-                          onDrop={handleDrop}
-                          className={`border-2 border-dashed rounded-2xl p-4 text-center cursor-pointer transition-all ${
-                            receiptFile 
-                              ? 'border-emerald-400 bg-emerald-50/20 dark:bg-emerald-950/10' 
-                              : isDragOver 
-                                ? 'border-blue-400 bg-blue-50/20 dark:bg-blue-950/10' 
-                                : 'border-gray-200 dark:border-gray-800 hover:border-gray-300 dark:hover:border-gray-700'
-                          }`}
-                        >
-                          <input 
-                            type="file" 
-                            accept="image/*,application/pdf" 
-                            onChange={handleFileChange} 
-                            className="hidden" 
-                            id="receipt-upload" 
-                          />
-                          <label htmlFor="receipt-upload" className="cursor-pointer space-y-2 block">
-                            {receiptFile ? (
-                              <div className="space-y-1">
-                                <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
-                                <p className="text-xs font-bold text-gray-800 dark:text-white truncate">{receiptFile.name}</p>
-                                <p className="text-[9px] text-gray-400">{(receiptFile.size / 1024).toFixed(1)} KB • Pronto para enviar</p>
-                              </div>
-                            ) : (
-                              <div className="space-y-1">
-                                <Upload className="w-8 h-8 text-gray-400 mx-auto" />
-                                <p className="text-xs font-bold text-gray-600 dark:text-gray-300">Arraste o comprovante aqui ou clique para selecionar</p>
-                                <p className="text-[9px] text-gray-400">PNG, JPG ou PDF</p>
-                              </div>
-                            )}
-                          </label>
-                        </div>
-                      </div>
-
-                      {/* Confirm Upload and complete button */}
+                      )}
+                      <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-relaxed">
+                        A confirmação é automática pelo Mercado Pago — não precisa enviar comprovante.
+                      </p>
                       <button
-                        onClick={handleUploadReceipt}
-                        disabled={!receiptBase64 || isUploading}
-                        className={`w-full text-white font-extrabold py-2.5 rounded-xl text-xs cursor-pointer shadow-md transition-all active:scale-95 flex items-center justify-center gap-2 ${
-                          receiptBase64 && !isUploading
-                            ? 'bg-emerald-600 hover:bg-emerald-500' 
-                            : 'bg-gray-300 dark:bg-gray-800 cursor-not-allowed opacity-50 text-gray-500'
-                        }`}
+                        onClick={handleCheckPixPayment}
+                        disabled={checkingPix}
+                        className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold py-2.5 rounded-xl text-xs cursor-pointer shadow-md transition-all active:scale-95"
                       >
-                        {isUploading ? "Enviando Comprovante..." : "Enviar Comprovante & Finalizar"}
+                        {checkingPix ? "Verificando..." : "Já paguei — verificar confirmação"}
                       </button>
                     </>
                   ) : (
-                    <motion.div
-                      initial={{ opacity: 0, scale: 0.9 }}
-                      animate={{ opacity: 1, scale: 1 }}
-                      className="p-5 bg-emerald-50 dark:bg-emerald-950/20 rounded-2xl border border-emerald-150 dark:border-emerald-900/40 text-center space-y-3"
-                    >
-                      <CheckCircle2 className="w-12 h-12 text-emerald-600 dark:text-emerald-400 mx-auto animate-bounce" />
+                    <div className="p-5 bg-emerald-50 dark:bg-emerald-950/20 rounded-2xl border border-emerald-150 dark:border-emerald-900/40 text-center space-y-3">
+                      <CheckCircle2 className="w-12 h-12 text-emerald-600 dark:text-emerald-400 mx-auto" />
                       <h4 className="text-sm font-bold text-emerald-800 dark:text-emerald-400">
-                        Comprovante Enviado! 🎉
+                        Pagamento confirmado! 🎉
                       </h4>
-                      <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-relaxed text-left">
-                        O comprovante foi registrado em nosso sistema. Nosso gerente verificará a transferência PIX recebida em nossa conta bancária para confirmar o pedido.
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-relaxed">
+                        O Mercado Pago confirmou seu PIX e o pedido entrou em separação.
                       </p>
-                      <div className="p-2.5 bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900 text-left text-[10px] text-amber-800 dark:text-amber-300 rounded-xl space-y-1">
-                        <strong className="block uppercase tracking-wider text-[9px]">💡 Simulação de Pagamento</strong>
-                        Você pode simular a conferência bancária do gerente! Ative o <strong>Modo Gerente</strong> no cabeçalho e acesse o painel administrativo para visualizar e aprovar este pedido!
-                      </div>
                       <button
                         onClick={() => setShowPaymentModal(false)}
-                        className="w-full bg-[#1565C0] hover:bg-[#1565C0]/90 text-white font-bold py-2 rounded-xl text-xs cursor-pointer transition-all mt-2"
+                        className="w-full bg-[#1565C0] hover:bg-[#1565C0]/90 text-white font-bold py-2 rounded-xl text-xs cursor-pointer transition-all"
                       >
                         Visualizar Meus Pedidos
                       </button>
-                    </motion.div>
+                    </div>
                   )}
                 </div>
               ) : (

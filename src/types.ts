@@ -46,6 +46,26 @@ export interface Order {
   statusHistory: { status: string; date: string; description: string }[];
   pixReceipt?: string;
   pixConfirmed?: boolean;
+  /** Detalhamento calculado no servidor (RPC transacional). */
+  couponCode?: string | null;
+  subtotal?: number;
+  shippingCost?: number;
+  couponDiscount?: number;
+  cashbackUsed?: number;
+  cashbackEarned?: number;
+  loyaltyPointsEarned?: number;
+  /** Pagamento Mercado Pago PIX (preenchido pelo backend/webhook). */
+  paymentProvider?: string | null;
+  paymentId?: string | null;
+  paymentStatus?: string;
+  pixQrCode?: string | null;
+  pixQrCodeBase64?: string | null;
+  pixTicketUrl?: string | null;
+  pixExpiresAt?: string | null;
+  paidAt?: string | null;
+  /** Saldos após o pedido (resposta da criação, vindos do servidor). */
+  cashbackBalance?: number;
+  loyaltyPointsBalance?: number;
 }
 
 export interface Coupon {
@@ -54,6 +74,10 @@ export interface Coupon {
   value: number;
   minPurchase: number;
   isActive: boolean;
+  startsAt?: string | null;
+  expiresAt?: string | null;
+  maxRedemptions?: number | null;
+  redemptionCount?: number;
 }
 
 export interface User {
@@ -469,57 +493,29 @@ export const INITIAL_PRODUCTS: Product[] = [
   }
 ];
 
-export const INITIAL_COUPONS: Coupon[] = [
-  { code: "CAPIBAX", discountType: "percent", value: 10, minPurchase: 50, isActive: true },
-  { code: "CAPIREI", discountType: "fixed", value: 15, minPurchase: 100, isActive: true },
-  { code: "VOLTASAULAS", discountType: "percent", value: 15, minPurchase: 150, isActive: true },
-  { code: "CAPI5", discountType: "percent", value: 5, minPurchase: 20, isActive: true }
-];
+// Cupons vivem na tabela `coupons` do Supabase (seed no SUPABASE_SETUP.sql);
+// o front não embute códigos nem lista cupons para o público.
 
+// Visitante deslogado: nenhum dado de cliente real. O perfil de verdade
+// vem da sessão do Supabase Auth (ver src/supabase.ts / AppContext).
 export const INITIAL_USER: User = {
-  name: "Gabriela Connor",
-  email: "gabiconnor18@gmail.com",
-  phone: "(11) 98765-4321",
-  cashback: 12.50,
-  loyaltyPoints: 350,
-  photo: "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150&auto=format&fit=crop&q=80",
-  addresses: [
-    {
-      id: "addr-1",
-      street: "Avenida Paulista",
-      number: "1000",
-      city: "São Paulo",
-      state: "SP",
-      zipCode: "01310-100",
-      isDefault: true
-    },
-    {
-      id: "addr-2",
-      street: "Rua das Flores",
-      number: "45",
-      city: "Campinas",
-      state: "SP",
-      zipCode: "13010-000",
-      isDefault: false
-    }
-  ]
+  name: "Visitante",
+  email: "",
+  phone: "",
+  cashback: 0,
+  loyaltyPoints: 0,
+  photo: "",
+  addresses: []
 };
 
 export const INITIAL_NOTIFICATIONS: Notification[] = [
   {
     id: "not-1",
     title: "Seja bem-vindo(a) à Capitão Embalagens! 🦫✨",
-    description: "Use o cupom CAPIBAX para ganhar 10% de desconto na sua primeira compra acima de R$ 50!",
+    description: "Confira as ofertas da semana e aproveite o cashback de 5% nas suas compras!",
     timestamp: "2026-07-10 10:00",
     read: false
   },
-  {
-    id: "not-2",
-    title: "Seu cashback está disponível!",
-    description: "Você acumulou R$ 12,50 de saldo de cashback na sua última compra. Aproveite para usar hoje!",
-    timestamp: "2026-07-09 14:30",
-    read: true
-  }
 ];
 
 export const INITIAL_SCHOOL_LIST: SchoolListItem[] = [
@@ -532,6 +528,6 @@ export const INITIAL_SCHOOL_LIST: SchoolListItem[] = [
 
 export const INITIAL_GIFT_LIST: GiftListItem[] = [
   { id: "gift-1", name: "Kit Canetas Brush Pen Stabilo Pen 68", description: "Para a festa de aniversário da Júlia, presente ideal de lettering.", reservedBy: null },
-  { id: "gift-2", name: "Luminária de Mesa Capivara Zen LED", description: "Presente de amigo secreto para o Mateus.", reservedBy: "gabiconnor18@gmail.com" },
+  { id: "gift-2", name: "Luminária de Mesa Capivara Zen LED", description: "Presente de amigo secreto para o Mateus.", reservedBy: null },
   { id: "gift-3", name: "Teclado e Mouse Sem Fio Capi-Connect", description: "Presente de formatura do Thiago.", reservedBy: null }
 ];

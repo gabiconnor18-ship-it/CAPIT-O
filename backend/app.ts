@@ -1,0 +1,1497 @@
+/**
+ * App Express da API (sem `listen`).
+ *
+ * Usado por:
+ *  - `api/index.ts`  -> função serverless na Vercel (exporta este app);
+ *  - `server.ts`     -> dev local (`npm run dev`, com Vite middleware) e
+ *                       Docker/produção tradicional (`node dist/server.cjs`).
+ *
+ * Segurança:
+ *  - Rotas protegidas exigem JWT do Supabase Auth em
+ *    `Authorization: Bearer <access_token>`, validado no servidor via
+ *    `supabase.auth.getUser(token)` com a service role (só servidor).
+ *  - Admin = linha em `admins(user_id uuid primary key)` para o uid.
+ *  - Sem SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY, rotas protegidas -> 503
+ *    (fail closed). Leitura pública (produtos/health/chat) segue com o
+ *    fallback local existente do dbService.
+ *  - Total do pedido é recalculado no servidor a partir dos preços da
+ *    fonte de produtos; o total enviado pelo cliente é ignorado.
+ */
+// env.ts precisa vir antes do dbService (ponte SUPABASE_SERVICE_ROLE_KEY ->
+// SUPABASE_KEY lida na avaliação do módulo do dbService).
+import {
+  SUPABASE_URL,
+  SUPABASE_SERVICE_ROLE_KEY,
+  isSupabaseAuthConfigured,
+  isMercadoPagoPixConfigured,
+} from "./env";
+import {
+  createPixCharge,
+  fetchPayment,
+  verifyWebhookSignature,
+} from "./mercadoPago";
+import express, {
+  type NextFunction,
+  type Request,
+  type Response,
+} from "express";
+import crypto from "crypto";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { GoogleGenAI } from "@google/genai";
+import * as db from "../src/dbService";
+import type { Coupon, Order, Product } from "../src/types";
+
+declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
+  namespace Express {
+    interface Request {
+      authUser?: { id: string; email: string | null };
+      isAdmin?: boolean;
+      adminLookupFailed?: boolean;
+    }
+  }
+}
+
+const app = express();
+app.disable("x-powered-by");
+if (process.env.VERCEL) {
+  // Atrás do proxy da Vercel: req.ip correto p/ rate limit.
+  app.set("trust proxy", 1);
+}
+
+// ---------------------------------------------------------------------------
+// Headers básicos de segurança + limite de corpo (comprovante PIX em base64)
+// ---------------------------------------------------------------------------
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader(
+    "Permissions-Policy",
+    "camera=(), microphone=(), geolocation=()"
+  );
+  if (req.path.startsWith("/api/")) {
+    res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+    res.setHeader("Cache-Control", "no-store");
+  }
+  next();
+});
+app.use(express.json({ limit: "2mb" }));
+app.use(express.urlencoded({ extended: false, limit: "100kb" }));
+
+// ---------------------------------------------------------------------------
+// Cliente Supabase com service role (somente servidor; nunca expor a chave)
+// ---------------------------------------------------------------------------
+let supabaseAdmin: SupabaseClient | null = null;
+if (isSupabaseAuthConfigured) {
+  supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+} else {
+  console.warn(
+    "SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY ausentes: rotas protegidas responderão 503."
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Rate limit simples em memória (por instância; na Vercel é best-effort)
+// ---------------------------------------------------------------------------
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+function rateLimit(maxPerMinute: number, bucket: string) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const now = Date.now();
+    const key = `${bucket}:${req.ip || "unknown"}`;
+    const entry = rateBuckets.get(key);
+    if (!entry || entry.resetAt <= now) {
+      rateBuckets.set(key, { count: 1, resetAt: now + 60_000 });
+      if (rateBuckets.size > 10_000) {
+        for (const [k, v] of rateBuckets) {
+          if (v.resetAt <= now) rateBuckets.delete(k);
+        }
+      }
+      return next();
+    }
+    entry.count += 1;
+    if (entry.count > maxPerMinute) {
+      return res
+        .status(429)
+        .json({ error: "Muitas requisições. Tente novamente em instantes." });
+    }
+    return next();
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Auth: JWT do Supabase + admin via tabela `admins(user_id)`
+// ---------------------------------------------------------------------------
+const adminCache = new Map<string, { isAdmin: boolean; expiresAt: number }>();
+
+async function lookupIsAdmin(userId: string): Promise<boolean> {
+  const cached = adminCache.get(userId);
+  if (cached && cached.expiresAt > Date.now()) return cached.isAdmin;
+  const { data, error } = await supabaseAdmin!
+    .from("admins")
+    .select("user_id")
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw error;
+  const isAdmin = Boolean(data);
+  adminCache.set(userId, { isAdmin, expiresAt: Date.now() + 60_000 });
+  return isAdmin;
+}
+
+/** Exige usuário autenticado (JWT válido do Supabase Auth). */
+async function requireAuth(req: Request, res: Response, next: NextFunction) {
+  if (!supabaseAdmin) {
+    return res.status(503).json({
+      error: "Autenticação não configurada no servidor.",
+    });
+  }
+  const header = req.headers.authorization || "";
+  const [scheme, token] = header.split(" ");
+  if (scheme !== "Bearer" || !token) {
+    return res
+      .status(401)
+      .json({ error: "Token de autenticação ausente ou inválido." });
+  }
+  try {
+    const { data, error } = await supabaseAdmin.auth.getUser(token);
+    if (error || !data.user) {
+      return res
+        .status(401)
+        .json({ error: "Sessão inválida ou expirada. Faça login novamente." });
+    }
+    req.authUser = { id: data.user.id, email: data.user.email ?? null };
+    return next();
+  } catch (err) {
+    console.error("Erro ao validar token do Supabase:", err);
+    return res
+      .status(503)
+      .json({ error: "Serviço de autenticação indisponível no momento." });
+  }
+}
+
+/**
+ * Resolve `req.isAdmin` sem derrubar a rota se a consulta falhar
+ * (nesse caso isAdmin=false — fail closed — e requireAdmin responde 503).
+ */
+async function loadAdminFlag(req: Request, _res: Response, next: NextFunction) {
+  req.isAdmin = false;
+  if (req.authUser && supabaseAdmin) {
+    try {
+      req.isAdmin = await lookupIsAdmin(req.authUser.id);
+    } catch (err) {
+      console.error("Erro ao consultar tabela admins:", err);
+      req.adminLookupFailed = true;
+    }
+  }
+  return next();
+}
+
+/** Exige admin (usar depois de requireAuth + loadAdminFlag). */
+function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  if (req.adminLookupFailed) {
+    return res
+      .status(503)
+      .json({ error: "Verificação de administrador indisponível no momento." });
+  }
+  if (!req.isAdmin) {
+    return res
+      .status(403)
+      .json({ error: "Acesso restrito a administradores." });
+  }
+  return next();
+}
+
+const adminOnly = [requireAuth, loadAdminFlag, requireAdmin];
+const authenticated = [requireAuth, loadAdminFlag];
+
+// ---------------------------------------------------------------------------
+// Helpers de validação
+// ---------------------------------------------------------------------------
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function cleanString(value: unknown, maxLength: number): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLength) return null;
+  return trimmed;
+}
+
+function isValidImageRef(value: string): boolean {
+  if (value.startsWith("data:image/")) return value.length <= 1_500_000;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+const nowStamp = () =>
+  new Date().toISOString().replace("T", " ").substring(0, 16);
+
+// Gemini (chat de suporte) — inicialização preguiçosa, só se houver chave.
+let aiClient: GoogleGenAI | null = null;
+if (process.env.GEMINI_API_KEY) {
+  try {
+    aiClient = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+    });
+  } catch (error) {
+    console.error("Falha ao inicializar o cliente Gemini:", error);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// HEALTH (público; não expõe chaves, só se a auth está configurada)
+// ---------------------------------------------------------------------------
+app.get("/api/health", (_req, res) => {
+  res.json({
+    status: "ok",
+    supabaseConfigured: isSupabaseAuthConfigured,
+    mercadoPagoPixConfigured: isMercadoPagoPixConfigured,
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PRODUTOS — GET público; escrita só admin
+// ---------------------------------------------------------------------------
+app.get("/api/products", async (_req, res) => {
+  try {
+    // Fonte existente (Supabase via dbService ou fallback local/seed).
+    const products = await db.getProducts();
+    res.json(products);
+  } catch (error) {
+    console.error("Erro ao listar produtos:", error);
+    res.status(500).json({ error: "Erro ao listar produtos." });
+  }
+});
+
+const PRODUCT_STRING_FIELDS = [
+  "name",
+  "description",
+  "brand",
+  "category",
+  "code",
+] as const;
+
+/** Whitelist + validação dos campos de produto vindos do cliente. */
+function parseProductFields(
+  body: unknown,
+  partial: boolean
+): { fields: Partial<Product> } | { error: string } {
+  if (!isRecord(body)) return { error: "Corpo da requisição inválido." };
+  const fields: Partial<Product> = {};
+
+  for (const field of PRODUCT_STRING_FIELDS) {
+    if (body[field] !== undefined) {
+      const max = field === "description" ? 2000 : 200;
+      const value =
+        field === "description" || field === "brand"
+          ? typeof body[field] === "string" && body[field].length <= max
+            ? (body[field] as string)
+            : null
+          : cleanString(body[field], max);
+      if (value === null) return { error: `Campo inválido: ${field}.` };
+      fields[field] = value;
+    } else if (!partial && (field === "name" || field === "category" || field === "code")) {
+      return { error: `Campos obrigatórios ausentes: name, price, category ou code.` };
+    }
+  }
+
+  if (body.price !== undefined) {
+    const price = Number(body.price);
+    if (!Number.isFinite(price) || price <= 0 || price > 1_000_000) {
+      return { error: "Preço inválido." };
+    }
+    fields.price = round2(price);
+  } else if (!partial) {
+    return { error: "Campos obrigatórios ausentes: name, price, category ou code." };
+  }
+
+  if (body.promoPrice !== undefined) {
+    if (body.promoPrice === null) {
+      // null explícito p/ o mapper gravar promo_price = NULL (limpar promoção).
+      (fields as Record<string, unknown>).promoPrice = null;
+    } else {
+      const promo = Number(body.promoPrice);
+      if (!Number.isFinite(promo) || promo <= 0 || promo > 1_000_000) {
+        return { error: "Preço promocional inválido." };
+      }
+      fields.promoPrice = round2(promo);
+    }
+  }
+  if (
+    fields.promoPrice !== undefined &&
+    fields.price !== undefined &&
+    fields.promoPrice >= fields.price
+  ) {
+    return { error: "Preço promocional deve ser menor que o preço." };
+  }
+
+  if (body.stock !== undefined) {
+    const stock = Number(body.stock);
+    if (!Number.isInteger(stock) || stock < 0 || stock > 1_000_000) {
+      return { error: "Estoque inválido." };
+    }
+    fields.stock = stock;
+  }
+
+  if (body.image !== undefined) {
+    if (typeof body.image !== "string" || !isValidImageRef(body.image)) {
+      return { error: "Imagem inválida." };
+    }
+    fields.image = body.image;
+  }
+
+  if (body.relatedProducts !== undefined) {
+    if (
+      !Array.isArray(body.relatedProducts) ||
+      body.relatedProducts.length > 50 ||
+      !body.relatedProducts.every((id) => typeof id === "string" && id.length <= 100)
+    ) {
+      return { error: "relatedProducts inválido." };
+    }
+    fields.relatedProducts = body.relatedProducts as string[];
+  }
+
+  if (partial && Object.keys(fields).length === 0) {
+    return { error: "Nenhum campo válido para atualizar." };
+  }
+  return { fields };
+}
+
+app.post("/api/products", ...adminOnly, async (req, res) => {
+  const parsed = parseProductFields(req.body, false);
+  if ("error" in parsed) return res.status(400).json({ error: parsed.error });
+  const newProduct: Product = {
+    id: `prod-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+    name: parsed.fields.name!,
+    description: parsed.fields.description || "",
+    brand: parsed.fields.brand || "",
+    price: parsed.fields.price!,
+    promoPrice: parsed.fields.promoPrice ?? undefined,
+    rating: 5.0,
+    stock: parsed.fields.stock ?? 0,
+    category: parsed.fields.category!,
+    code: parsed.fields.code!,
+    image:
+      parsed.fields.image ||
+      "https://images.unsplash.com/photo-1513542789411-b6a5d4f31634?w=500",
+    reviews: [],
+    relatedProducts: parsed.fields.relatedProducts || [],
+  };
+  try {
+    // adminOnly garante supabaseAdmin configurado: grava direto (sem o
+    // fallback silencioso p/ arquivo local do dbService).
+    const { data, error } = await supabaseAdmin!
+      .from("products")
+      .insert([db.mapProductToDb(newProduct)])
+      .select()
+      .single();
+    if (error) throw error;
+    return res.status(201).json(db.mapProductFromDb(data));
+  } catch (error: any) {
+    if (error?.code === "23505") {
+      return res
+        .status(409)
+        .json({ error: "Já existe um produto com este código." });
+    }
+    console.error("Erro ao criar produto:", error);
+    return res.status(500).json({ error: "Erro ao criar produto." });
+  }
+});
+
+app.put("/api/products/:id", ...adminOnly, async (req, res) => {
+  const parsed = parseProductFields(req.body, true);
+  if ("error" in parsed) return res.status(400).json({ error: parsed.error });
+  try {
+    const { data, error } = await supabaseAdmin!
+      .from("products")
+      .update(db.mapProductToDbPartial(parsed.fields))
+      .eq("id", req.params.id)
+      .select()
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: "Produto não encontrado." });
+    return res.json(db.mapProductFromDb(data));
+  } catch (error) {
+    console.error("Erro ao atualizar produto:", error);
+    return res.status(500).json({ error: "Erro ao atualizar produto." });
+  }
+});
+
+app.delete("/api/products/:id", ...adminOnly, async (req, res) => {
+  try {
+    const { data, error } = await supabaseAdmin!
+      .from("products")
+      .delete()
+      .eq("id", req.params.id)
+      .select();
+    if (error) throw error;
+    if (!data || data.length === 0) {
+      return res.status(404).json({ error: "Produto não encontrado." });
+    }
+    return res.json({ success: true, message: "Produto removido com sucesso." });
+  } catch (error) {
+    console.error("Erro ao remover produto:", error);
+    return res.status(500).json({ error: "Erro ao remover produto." });
+  }
+});
+
+
+// ---------------------------------------------------------------------------
+// PAGAMENTOS — config pública (só diz se o PIX está ativo; nenhuma chave)
+// ---------------------------------------------------------------------------
+app.get("/api/payments/config", (_req, res) => {
+  res.json({
+    pixEnabled: isMercadoPagoPixConfigured,
+    provider: isMercadoPagoPixConfigured ? "mercado_pago" : null,
+    onDeliveryEnabled: true,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CUPONS — tabela `coupons` no Supabase. Público não lista (RLS só admin);
+// validação é no servidor e a aplicação definitiva é na RPC do pedido.
+// ---------------------------------------------------------------------------
+function mapCouponRow(row: any): Coupon {
+  return {
+    code: row.code,
+    discountType: row.discount_type,
+    value: Number(row.value),
+    minPurchase: Number(row.min_purchase || 0),
+    isActive: Boolean(row.is_active),
+    startsAt: row.starts_at || null,
+    expiresAt: row.expires_at || null,
+    maxRedemptions: row.max_redemptions ?? null,
+    redemptionCount: Number(row.redemption_count || 0),
+  };
+}
+
+function parseCouponFields(
+  body: unknown,
+  partial: boolean
+): { fields: Record<string, unknown> } | { error: string } {
+  if (!isRecord(body)) return { error: "Corpo da requisição inválido." };
+  const fields: Record<string, unknown> = {};
+  if (body.code !== undefined || !partial) {
+    const code =
+      typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
+    if (!/^[A-Z0-9_-]{3,40}$/.test(code)) {
+      return { error: "Código de cupom inválido (3-40 letras/números/-/_)." };
+    }
+    fields.code = code;
+  }
+  const discountType = body.discountType ?? body.discount_type;
+  if (discountType !== undefined || !partial) {
+    if (discountType !== "percent" && discountType !== "fixed") {
+      return { error: "Tipo de desconto inválido (percent ou fixed)." };
+    }
+    fields.discount_type = discountType;
+  }
+  if (body.value !== undefined || !partial) {
+    const value = Number(body.value);
+    if (!Number.isFinite(value) || value <= 0 || value > 100_000) {
+      return { error: "Valor do cupom inválido." };
+    }
+    if (fields.discount_type === "percent" && value > 100) {
+      return { error: "Cupom percentual não pode passar de 100%." };
+    }
+    fields.value = round2(value);
+  }
+  const minPurchase = body.minPurchase ?? body.min_purchase;
+  if (minPurchase !== undefined) {
+    const min = Number(minPurchase);
+    if (!Number.isFinite(min) || min < 0) {
+      return { error: "Compra mínima inválida." };
+    }
+    fields.min_purchase = round2(min);
+  }
+  const isActive = body.isActive ?? body.is_active;
+  if (isActive !== undefined) {
+    if (typeof isActive !== "boolean") return { error: "isActive inválido." };
+    fields.is_active = isActive;
+  }
+  for (const [camel, snake] of [
+    ["startsAt", "starts_at"],
+    ["expiresAt", "expires_at"],
+  ] as const) {
+    const raw = body[camel] ?? body[snake];
+    if (raw !== undefined) {
+      if (raw === null || raw === "") fields[snake] = null;
+      else if (typeof raw === "string" && !Number.isNaN(Date.parse(raw))) {
+        fields[snake] = new Date(raw).toISOString();
+      } else return { error: `Data inválida: ${camel}.` };
+    }
+  }
+  const maxRedemptions = body.maxRedemptions ?? body.max_redemptions;
+  if (maxRedemptions !== undefined) {
+    if (maxRedemptions === null || maxRedemptions === "") {
+      fields.max_redemptions = null;
+    } else {
+      const max = Number(maxRedemptions);
+      if (!Number.isInteger(max) || max <= 0) {
+        return { error: "Limite de usos inválido." };
+      }
+      fields.max_redemptions = max;
+    }
+  }
+  if (partial && Object.keys(fields).length === 0) {
+    return { error: "Nenhum campo válido para atualizar." };
+  }
+  return { fields };
+}
+
+app.get("/api/coupons", ...adminOnly, async (_req, res) => {
+  try {
+    const { data, error } = await supabaseAdmin!
+      .from("coupons")
+      .select("*")
+      .order("code");
+    if (error) throw error;
+    return res.json((data || []).map(mapCouponRow));
+  } catch (error) {
+    console.error("Erro ao listar cupons:", error);
+    return res.status(500).json({ error: "Erro ao listar cupons." });
+  }
+});
+
+app.post("/api/coupons", ...adminOnly, async (req, res) => {
+  const parsed = parseCouponFields(req.body, false);
+  if ("error" in parsed) return res.status(400).json({ error: parsed.error });
+  try {
+    const { data, error } = await supabaseAdmin!
+      .from("coupons")
+      .insert([parsed.fields])
+      .select()
+      .single();
+    if (error) throw error;
+    return res.status(201).json(mapCouponRow(data));
+  } catch (error: any) {
+    if (error?.code === "23505") {
+      return res.status(409).json({ error: "Já existe um cupom com este código." });
+    }
+    console.error("Erro ao criar cupom:", error);
+    return res.status(500).json({ error: "Erro ao criar cupom." });
+  }
+});
+
+async function updateCouponHandler(req: Request, res: Response) {
+  const code = String(req.params.code || "").trim().toUpperCase();
+  const parsed = parseCouponFields({ ...(isRecord(req.body) ? req.body : {}), code }, true);
+  if ("error" in parsed) return res.status(400).json({ error: parsed.error });
+  const { code: _ignored, ...fields } = parsed.fields;
+  if (Object.keys(fields).length === 0) {
+    return res.status(400).json({ error: "Nenhum campo válido para atualizar." });
+  }
+  try {
+    const { data, error } = await supabaseAdmin!
+      .from("coupons")
+      .update(fields)
+      .eq("code", code)
+      .select()
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: "Cupom não encontrado." });
+    return res.json(mapCouponRow(data));
+  } catch (error) {
+    console.error("Erro ao atualizar cupom:", error);
+    return res.status(500).json({ error: "Erro ao atualizar cupom." });
+  }
+}
+app.put("/api/coupons/:code", ...adminOnly, updateCouponHandler);
+app.patch("/api/coupons/:code", ...adminOnly, updateCouponHandler);
+
+app.delete("/api/coupons/:code", ...adminOnly, async (req, res) => {
+  const code = String(req.params.code || "").trim().toUpperCase();
+  try {
+    const { data, error } = await supabaseAdmin!
+      .from("coupons")
+      .delete()
+      .eq("code", code)
+      .select();
+    if (error) throw error;
+    if (!data || data.length === 0) {
+      return res.status(404).json({ error: "Cupom não encontrado." });
+    }
+    return res.json({ success: true, message: "Cupom removido com sucesso." });
+  } catch (error) {
+    console.error("Erro ao remover cupom:", error);
+    return res.status(500).json({ error: "Erro ao remover cupom." });
+  }
+});
+
+// Validação de cupom p/ prévia no carrinho (autenticado + rate limit p/ não
+// virar oráculo de enumeração). O desconto definitivo é recalculado na RPC
+// de criação do pedido — esta prévia não reserva uso nem garante o valor.
+app.post(
+  "/api/coupons/validate",
+  rateLimit(30, "coupon-validate"),
+  ...authenticated,
+  async (req, res) => {
+    const body = isRecord(req.body) ? req.body : {};
+    const code =
+      typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
+    if (!/^[A-Z0-9_-]{3,40}$/.test(code)) {
+      return res.status(400).json({ error: "Cupom inválido ou expirado." });
+    }
+    try {
+      // Subtotal a partir dos preços do banco (nunca do valor do cliente).
+      const itemsRaw = body.items;
+      if (!Array.isArray(itemsRaw) || itemsRaw.length === 0 || itemsRaw.length > 100) {
+        return res.status(400).json({ error: "Itens inválidos para validar o cupom." });
+      }
+      const quantityByProduct = new Map<string, number>();
+      for (const item of itemsRaw) {
+        if (!isRecord(item)) {
+          return res.status(400).json({ error: "Item inválido." });
+        }
+        const productId =
+          typeof item.productId === "string"
+            ? item.productId
+            : isRecord(item.product) && typeof item.product.id === "string"
+              ? item.product.id
+              : typeof item.id === "string"
+                ? item.id
+                : null;
+        const quantity = Number(item.quantity);
+        if (!productId || !Number.isInteger(quantity) || quantity < 1 || quantity > 1000) {
+          return res.status(400).json({ error: "Item ou quantidade inválidos." });
+        }
+        quantityByProduct.set(productId, (quantityByProduct.get(productId) || 0) + quantity);
+      }
+      const { data: products, error: productsError } = await supabaseAdmin!
+        .from("products")
+        .select("id, price, promo_price, is_active")
+        .in("id", [...quantityByProduct.keys()]);
+      if (productsError) throw productsError;
+      let subtotal = 0;
+      for (const [productId, quantity] of quantityByProduct) {
+        const product = (products || []).find((p: any) => p.id === productId);
+        if (!product || product.is_active === false) {
+          return res.status(400).json({ error: `Produto não encontrado: ${productId}.` });
+        }
+        const price = Number(product.price);
+        const promo = product.promo_price === null ? null : Number(product.promo_price);
+        const unit = promo !== null && promo > 0 && promo < price ? promo : price;
+        subtotal += round2(unit * quantity);
+      }
+      subtotal = round2(subtotal);
+
+      const { data: coupon, error } = await supabaseAdmin!
+        .from("coupons")
+        .select("*")
+        .eq("code", code)
+        .maybeSingle();
+      if (error) throw error;
+      const now = Date.now();
+      if (
+        !coupon ||
+        !coupon.is_active ||
+        (coupon.starts_at && Date.parse(coupon.starts_at) > now) ||
+        (coupon.expires_at && Date.parse(coupon.expires_at) <= now) ||
+        (coupon.max_redemptions !== null &&
+          Number(coupon.redemption_count) >= Number(coupon.max_redemptions))
+      ) {
+        return res.status(400).json({ error: "Cupom inválido ou expirado." });
+      }
+      if (subtotal < Number(coupon.min_purchase || 0)) {
+        return res.status(400).json({
+          error: `Compra mínima para este cupom é R$ ${Number(coupon.min_purchase).toFixed(2)}.`,
+        });
+      }
+      const discount = round2(
+        Math.min(
+          coupon.discount_type === "percent"
+            ? subtotal * (Number(coupon.value) / 100)
+            : Number(coupon.value),
+          subtotal
+        )
+      );
+      return res.json({
+        coupon: mapCouponRow(coupon),
+        subtotal,
+        discount,
+      });
+    } catch (error) {
+      console.error("Erro ao validar cupom:", error);
+      return res.status(500).json({ error: "Erro ao validar cupom." });
+    }
+  }
+);
+
+// ---------------------------------------------------------------------------
+// PEDIDOS — autenticado; admin vê todos, cliente só os próprios
+// (orders.customer_id = uid do Supabase Auth)
+// ---------------------------------------------------------------------------
+type OrderWithCustomer = Order & {
+  customer_id: string | null;
+  customerId: string | null;
+};
+
+function mapOrderRow(row: any): OrderWithCustomer {
+  const order = db.mapOrderFromDb(row);
+  const customerId = row?.customer_id ?? null;
+  return { ...order, customer_id: customerId, customerId };
+}
+
+async function fetchOrderById(id: string): Promise<any | null> {
+  const { data, error } = await supabaseAdmin!
+    .from("orders")
+    .select("*")
+    .eq("id", id)
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+app.get("/api/orders", ...authenticated, async (req, res) => {
+  try {
+    let query = supabaseAdmin!.from("orders").select("*");
+    if (!req.isAdmin) {
+      // Cliente só enxerga os próprios pedidos (fail closed p/ legados
+      // sem customer_id: não aparecem para clientes, só para admin).
+      query = query.eq("customer_id", req.authUser!.id);
+    }
+    const { data, error } = await query;
+    if (error) throw error;
+    return res.json((data || []).map(mapOrderRow));
+  } catch (error) {
+    console.error("Erro ao listar pedidos:", error);
+    return res.status(500).json({ error: "Erro ao listar pedidos." });
+  }
+});
+
+// Frete conhecido no servidor (mesmas regras exibidas no carrinho).
+const SHIPPING_BY_DELIVERY: Record<string, number> = {
+  "Retirada na Loja": 0,
+  Retirada: 0,
+  "Entrega Local": 10.0,
+  Transportadora: 19.9,
+};
+
+app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (req, res) => {
+  try {
+    const body = isRecord(req.body) ? req.body : {};
+    const itemsRaw = body.items;
+    const paymentMethod = cleanString(
+      body.paymentMethod ?? body.payment_method,
+      60
+    );
+    const deliveryOption = cleanString(
+      body.deliveryOption ?? body.delivery_option,
+      60
+    );
+    const addressRaw = body.address;
+    const couponRaw =
+      body.appliedCoupon ?? body.applied_coupon ?? body.couponCode ?? null;
+    const couponCode =
+      typeof couponRaw === "string"
+        ? couponRaw.trim().toUpperCase() || null
+        : isRecord(couponRaw) && typeof couponRaw.code === "string"
+          ? couponRaw.code.trim().toUpperCase() || null
+          : null;
+    const useCashback = body.useCashback !== false;
+
+    if (!Array.isArray(itemsRaw) || itemsRaw.length === 0 || itemsRaw.length > 100) {
+      return res.status(400).json({ error: "Itens do pedido inválidos." });
+    }
+    if (paymentMethod !== "PIX" && paymentMethod !== "OnDelivery") {
+      return res.status(400).json({
+        error: "Forma de pagamento inválida. Use PIX ou pagar na entrega.",
+      });
+    }
+    if (!deliveryOption || !(deliveryOption in SHIPPING_BY_DELIVERY)) {
+      return res.status(400).json({ error: "Opção de entrega inválida." });
+    }
+    // PIX sem Mercado Pago configurado: recusar ANTES de criar o pedido
+    // (nada de QR fictício). O cliente pode escolher pagar na entrega.
+    if (paymentMethod === "PIX" && !req.authUser!.email) {
+      return res.status(400).json({
+        error: "Sua conta precisa de um e-mail para gerar o PIX.",
+      });
+    }
+    if (paymentMethod === "PIX" && !isMercadoPagoPixConfigured) {
+      return res.status(503).json({
+        error:
+          "Pagamento PIX indisponível no momento. Escolha pagar na entrega/retirada.",
+        code: "PIX_UNAVAILABLE",
+      });
+    }
+    if (!isRecord(addressRaw)) {
+      return res.status(400).json({ error: "Endereço de entrega inválido." });
+    }
+    const address = {
+      street: cleanString(addressRaw.street, 200),
+      number:
+        typeof addressRaw.number === "string" || typeof addressRaw.number === "number"
+          ? String(addressRaw.number).slice(0, 30)
+          : "",
+      city: cleanString(addressRaw.city, 100),
+      state: cleanString(addressRaw.state, 30),
+      zipCode: cleanString(addressRaw.zipCode ?? addressRaw.zip_code, 20),
+    };
+    if (!address.street || !address.city || !address.state || !address.zipCode) {
+      return res.status(400).json({ error: "Endereço de entrega incompleto." });
+    }
+
+    const quantityByProduct = new Map<string, number>();
+    for (const item of itemsRaw) {
+      if (!isRecord(item)) {
+        return res.status(400).json({ error: "Item do pedido inválido." });
+      }
+      const productId =
+        (isRecord(item.product) && typeof item.product.id === "string"
+          ? item.product.id
+          : null) ??
+        (typeof item.productId === "string" ? item.productId : null) ??
+        (typeof item.id === "string" ? item.id : null);
+      const quantity = Number(item.quantity);
+      if (
+        !productId ||
+        productId.length > 100 ||
+        !Number.isInteger(quantity) ||
+        quantity < 1 ||
+        quantity > 1000
+      ) {
+        return res
+          .status(400)
+          .json({ error: "Item ou quantidade inválidos no pedido." });
+      }
+      quantityByProduct.set(
+        productId,
+        (quantityByProduct.get(productId) || 0) + quantity
+      );
+    }
+    const rpcItems = [...quantityByProduct].map(([product_id, quantity]) => ({
+      product_id,
+      quantity,
+    }));
+
+    // Criação transacional no Postgres: valida preço/estoque/cupom, baixa
+    // estoque, debita/credita cashback e insere o pedido — tudo ou nada.
+    // Total/preços do cliente são ignorados.
+    let rpcResult: any = null;
+    let lastError: any = null;
+    for (let attempt = 0; attempt < 3 && !rpcResult; attempt++) {
+      const orderId = `PED-${crypto.randomInt(100000, 1000000)}`;
+      const { data, error } = await supabaseAdmin!.rpc(
+        "create_order_transaction",
+        {
+          p_customer_id: req.authUser!.id,
+          p_order_id: orderId,
+          p_items: rpcItems,
+          p_payment_method: paymentMethod,
+          p_delivery_option: deliveryOption,
+          p_address: address,
+          p_coupon_code: couponCode,
+          p_use_cashback: useCashback,
+          p_tracking_code: `CAP-${crypto.randomBytes(4).toString("hex").toUpperCase()}`,
+        }
+      );
+      if (!error) {
+        rpcResult = data;
+      } else {
+        lastError = error;
+        if (error.code !== "23505") break; // colisão de id: tenta outro
+      }
+    }
+    if (!rpcResult) {
+      const message = String(lastError?.message || "");
+      const known = message.match(
+        /^(STOCK|COUPON|PRODUCT|ITEMS|PAYMENT|DELIVERY|CUSTOMER):\s*(.*)$/
+      );
+      if (known) {
+        return res
+          .status(known[1] === "STOCK" ? 409 : 400)
+          .json({ error: known[2] });
+      }
+      throw lastError || new Error("Falha ao registrar pedido.");
+    }
+
+    let orderRow = rpcResult.order;
+    const balances = {
+      cashbackBalance: Number(rpcResult.cashback_balance ?? 0),
+      loyaltyPointsBalance: Number(rpcResult.loyalty_points_balance ?? 0),
+    };
+
+    // PIX com total > 0: cria a cobrança dinâmica no Mercado Pago. Se a
+    // cobrança falhar, estorna o pedido (estoque/cashback/cupom) e avisa.
+    if (paymentMethod === "PIX" && Number(orderRow.total) > 0) {
+      try {
+        const charge = await createPixCharge({
+          orderId: orderRow.id,
+          amount: Number(orderRow.total),
+          payerEmail: req.authUser!.email || "",
+        });
+        const { data: updated, error: updateError } = await supabaseAdmin!
+          .from("orders")
+          .update({
+            payment_provider: "mercado_pago",
+            payment_id: charge.paymentId,
+            payment_status: charge.status === "approved" ? "approved" : "pending",
+            pix_qr_code: charge.qrCode,
+            pix_qr_code_base64: charge.qrCodeBase64,
+            pix_ticket_url: charge.ticketUrl,
+            pix_expires_at: charge.expiresAt,
+          })
+          .eq("id", orderRow.id)
+          .select()
+          .single();
+        if (updateError) {
+          // Cobrança existe no MP; webhook reconcilia por external_reference.
+          console.error("Erro ao salvar dados PIX do pedido:", updateError);
+          orderRow = {
+            ...orderRow,
+            payment_provider: "mercado_pago",
+            payment_id: charge.paymentId,
+            pix_qr_code: charge.qrCode,
+            pix_qr_code_base64: charge.qrCodeBase64,
+            pix_ticket_url: charge.ticketUrl,
+            pix_expires_at: charge.expiresAt,
+          };
+        } else {
+          orderRow = updated;
+        }
+        if (charge.status === "approved") {
+          const { data: confirmed } = await supabaseAdmin!.rpc(
+            "confirm_pix_payment",
+            {
+              p_order_id: orderRow.id,
+              p_payment_id: charge.paymentId,
+              p_provider: "mercado_pago",
+            }
+          );
+          if (confirmed) orderRow = confirmed;
+        }
+      } catch (chargeError) {
+        console.error("Erro ao criar cobrança PIX:", chargeError);
+        await supabaseAdmin!.rpc("reverse_order_transaction", {
+          p_order_id: orderRow.id,
+          p_payment_status: "cancelled",
+          p_reason: "Não foi possível gerar a cobrança PIX.",
+        });
+        return res.status(502).json({
+          error:
+            "Não foi possível gerar o PIX agora. Nenhuma cobrança foi feita; tente novamente ou pague na entrega.",
+          code: "PIX_CHARGE_FAILED",
+        });
+      }
+    }
+
+    return res.status(201).json({ ...mapOrderRow(orderRow), ...balances });
+  } catch (error) {
+    console.error("Erro ao registrar pedido:", error);
+    return res.status(500).json({ error: "Erro ao registrar pedido." });
+  }
+});
+
+// Mesmos valores do CHECK de orders.status no SUPABASE_SETUP.sql.
+const ORDER_STATUSES = [
+  "Pendente",
+  "Preparando",
+  "Enviado",
+  "Entregue",
+] as const;
+
+async function updateOrderStatusHandler(req: Request, res: Response) {
+  const status = cleanString(req.body?.status, 30);
+  const description =
+    typeof req.body?.description === "string"
+      ? req.body.description.slice(0, 500)
+      : undefined;
+  if (!status || !(ORDER_STATUSES as readonly string[]).includes(status)) {
+    return res.status(400).json({ error: "Status inválido." });
+  }
+  try {
+    const existing = await fetchOrderById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: "Pedido não encontrado." });
+    }
+    const updatedHistory = [
+      ...(Array.isArray(existing.status_history) ? existing.status_history : []),
+      {
+        status,
+        date: nowStamp(),
+        description: description || `Status do pedido alterado para ${status}.`,
+      },
+    ];
+    const { data, error } = await supabaseAdmin!
+      .from("orders")
+      .update({ status, status_history: updatedHistory })
+      .eq("id", req.params.id)
+      .select()
+      .single();
+    if (error) throw error;
+    return res.json(mapOrderRow(data));
+  } catch (error) {
+    console.error("Erro ao atualizar status do pedido:", error);
+    return res
+      .status(500)
+      .json({ error: "Erro ao atualizar status do pedido." });
+  }
+}
+
+// PUT (rota atual do front) e PATCH (semântica pedida) — só admin.
+app.put("/api/orders/:id/status", ...adminOnly, updateOrderStatusHandler);
+app.patch("/api/orders/:id/status", ...adminOnly, updateOrderStatusHandler);
+
+// Comprovante PIX: dono do pedido ou admin.
+app.put("/api/orders/:id/pix-receipt", ...authenticated, async (req, res) => {
+  const pixReceipt = req.body?.pixReceipt;
+  if (
+    typeof pixReceipt !== "string" ||
+    pixReceipt.length === 0 ||
+    pixReceipt.length > 1_500_000 ||
+    !pixReceipt.startsWith("data:image/")
+  ) {
+    return res
+      .status(400)
+      .json({ error: "Comprovante inválido (esperado imagem em base64)." });
+  }
+  try {
+    const existing = await fetchOrderById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: "Pedido não encontrado." });
+    }
+    if (!req.isAdmin && existing.customer_id !== req.authUser!.id) {
+      return res
+        .status(403)
+        .json({ error: "Você só pode enviar comprovante dos seus pedidos." });
+    }
+    const updatedHistory = [
+      ...(Array.isArray(existing.status_history) ? existing.status_history : []),
+      {
+        status: existing.status,
+        date: nowStamp(),
+        description:
+          "Comprovante de pagamento PIX recebido. Aguardando conferência administrativa.",
+      },
+    ];
+    const { data, error } = await supabaseAdmin!
+      .from("orders")
+      .update({
+        pix_receipt: pixReceipt,
+        pix_confirmed: false,
+        status_history: updatedHistory,
+      })
+      .eq("id", req.params.id)
+      .select()
+      .single();
+    if (error) throw error;
+    return res.json(mapOrderRow(data));
+  } catch (error) {
+    console.error("Erro ao enviar comprovante PIX:", error);
+    return res.status(500).json({ error: "Erro ao enviar comprovante PIX." });
+  }
+});
+
+async function confirmPixHandler(req: Request, res: Response) {
+  try {
+    const { data, error } = await supabaseAdmin!.rpc("confirm_pix_payment", {
+      p_order_id: req.params.id,
+      p_payment_id: null,
+      p_provider: "manual_admin",
+    });
+    if (error) {
+      if (String(error.message || "").startsWith("ORDER:")) {
+        return res.status(404).json({ error: "Pedido não encontrado." });
+      }
+      throw error;
+    }
+    return res.json(mapOrderRow(data));
+  } catch (error) {
+    console.error("Erro ao confirmar pagamento PIX:", error);
+    return res.status(500).json({ error: "Erro ao confirmar pagamento PIX." });
+  }
+}
+
+// Confirmar PIX: só admin (PUT atual do front + PATCH).
+app.put("/api/orders/:id/confirm-pix", ...adminOnly, confirmPixHandler);
+app.patch("/api/orders/:id/confirm-pix", ...adminOnly, confirmPixHandler);
+
+
+// ---------------------------------------------------------------------------
+// WEBHOOK MERCADO PAGO — confirma/estorna PIX de forma idempotente.
+// Sem segredo configurado ou assinatura inválida: recusa (fail closed).
+// O status é sempre reconsultado na API do MP; o corpo não prova pagamento.
+// ---------------------------------------------------------------------------
+app.post("/api/webhooks/mercado-pago", async (req, res) => {
+  if (!isMercadoPagoPixConfigured) {
+    return res.status(503).json({ error: "Webhook de pagamento não configurado." });
+  }
+  const body = isRecord(req.body) ? req.body : {};
+  const dataId =
+    (typeof req.query["data.id"] === "string" && req.query["data.id"]) ||
+    (isRecord(body.data) && body.data.id !== undefined
+      ? String(body.data.id)
+      : null) ||
+    (typeof req.query.id === "string" ? req.query.id : null);
+  const valid = verifyWebhookSignature({
+    signatureHeader: req.headers["x-signature"] as string | undefined,
+    requestId: req.headers["x-request-id"] as string | undefined,
+    dataId,
+  });
+  if (!valid || !dataId) {
+    return res.status(401).json({ error: "Assinatura do webhook inválida." });
+  }
+  try {
+    const payment = await fetchPayment(dataId);
+    const orderId = payment.externalReference;
+    if (!orderId) {
+      return res.json({ received: true, ignored: "sem external_reference" });
+    }
+    if (payment.status === "approved") {
+      // Confere o valor pago contra o total do pedido antes de confirmar.
+      const existing = await fetchOrderById(orderId);
+      if (
+        existing &&
+        payment.transactionAmount !== null &&
+        Math.abs(payment.transactionAmount - Number(existing.total)) > 0.01
+      ) {
+        console.error(
+          `Webhook MP: valor divergente no pedido ${orderId} ` +
+            `(pago ${payment.transactionAmount}, pedido ${existing.total}).`
+        );
+        return res.json({ received: true, ignored: "valor divergente" });
+      }
+      const { error } = await supabaseAdmin!.rpc("confirm_pix_payment", {
+        p_order_id: orderId,
+        p_payment_id: payment.id,
+        p_provider: "mercado_pago",
+      });
+      if (error && !String(error.message || "").startsWith("ORDER:")) throw error;
+    } else if (
+      ["rejected", "cancelled", "refunded", "charged_back"].includes(
+        payment.status
+      )
+    ) {
+      const { error } = await supabaseAdmin!.rpc(
+        "reverse_order_transaction",
+        {
+          p_order_id: orderId,
+          p_payment_status: payment.status,
+          p_reason: `Pagamento PIX ${payment.status} no Mercado Pago.`,
+        }
+      );
+      if (error && !String(error.message || "").startsWith("ORDER:")) throw error;
+    }
+    // pending/in_process etc.: nada a fazer ainda.
+    return res.json({ received: true });
+  } catch (error) {
+    console.error("Erro no webhook Mercado Pago:", error);
+    // 500 faz o MP reenviar a notificação depois.
+    return res.status(500).json({ error: "Erro ao processar webhook." });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// CHAT DE SUPORTE (público, com rate limit e tamanho máximo)
+// ---------------------------------------------------------------------------
+app.post("/api/chat", rateLimit(30, "chat"), async (req, res) => {
+  const message = cleanString(req.body?.message, 2000);
+  if (!message) {
+    return res.status(400).json({ error: "Mensagem é obrigatória." });
+  }
+
+  if (aiClient) {
+    try {
+      const systemInstruction = `Você é o Capitão Capião, a capivara mascote e assistente virtual oficial da Capitão Embalagens S/A, uma loja brasileira especializada em materiais escolares premium, artigos de escritório de alto padrão, embalagens sustentáveis, brindes e papelaria de arte fina.
+
+Seu tom é extremamente acolhedor, profissional, alegre e ligeiramente carismático (você pode fazer trocadilhos saudáveis com capivaras ou papelaria de vez em quando, mas sempre focando em resolver o problema do cliente de maneira clara, objetiva e em português do Brasil).
+
+Políticas e Informações Úteis da Loja:
+- Frete e Entrega: Oferecemos retirada física grátis na loja física de Curitiba (em até 2 horas), entrega expressa local por R$ 10,00 (entrega em 24h) e envio por transportadora/Correios para todo o Brasil (calculado no carrinho).
+- Cupons: podem existir cupons ativos; o cliente digita o código no carrinho e o sistema valida. Não prometa códigos nem percentuais específicos.
+- Formas de Pagamento: PIX pelo Mercado Pago quando disponível no checkout (QR Code gerado após finalizar o pedido) ou pagamento na entrega/retirada. Não prometa desconto no PIX, cartão online nem boleto.
+- Cashback e Fidelidade: Todas as compras rendem 5% de cashback direto no perfil do cliente, aplicado de forma automática em fechar qualquer carrinho posterior. Não expira!
+- Produtos de destaque: Estojo Completo Faber-Castell Capião Edition, Caderno Universitário Capivara Inteligente, Mochila Capi-Pack Pro Impermeável, Kit Canetas Stabilo, Caixa de Lápis Faber-Castell 72 cores SuperSoft.
+
+Responda à mensagem do usuário respeitando este contexto de forma concisa (máximo de 3 parágrafos).`;
+
+      const response = await aiClient.models.generateContent({
+        model: "gemini-3.5-flash",
+        contents: message,
+        config: { systemInstruction },
+      });
+      const reply =
+        response.text ||
+        "Entendi perfeitamente! Como assistente virtual da Capitão Embalagens, estou aqui para ajudar.";
+      return res.json({ text: reply });
+    } catch (geminiError) {
+      console.error(
+        "Erro interno ao chamar a API Gemini, acionando fallback inteligente:",
+        geminiError
+      );
+    }
+  }
+
+  // Fallback inteligente baseado em regras
+  const txt = message.toLowerCase();
+  let reply =
+    "Entendi! O seu contato foi encaminhado para nossa equipe de atendimento humano da Capitão Embalagens S/A. Responderemos em poucos minutos. 🦫💙";
+  if (txt.includes("frete") || txt.includes("entrega") || txt.includes("enviar") || txt.includes("envio")) {
+    reply =
+      "Oferecemos retirada física grátis em Curitiba (em 2 horas), entrega expressa local por apenas R$ 10,00 em 24 horas, e envio via Correios/Transportadora para todo o Brasil. Você pode acompanhar cada etapa do seu pedido pelo seu painel de Perfil!";
+  } else if (txt.includes("pagamento") || txt.includes("pix") || txt.includes("cartão") || txt.includes("boleto")) {
+    reply =
+      "No checkout você pode pagar via PIX pelo Mercado Pago (quando disponível, o QR Code aparece após finalizar o pedido) ou pagar na entrega/retirada.";
+  } else if (txt.includes("cupom") || txt.includes("desconto") || txt.includes("promoção")) {
+    reply =
+      "Se você tiver um código de cupom, digite no campo de cupom do carrinho: o sistema valida na hora e mostra o desconto antes de finalizar.";
+  } else if (txt.includes("cashback") || txt.includes("fidelidade") || txt.includes("pontos")) {
+    reply =
+      "Na Capitão Embalagens, cada compra que você faz te devolve 5% do valor em cashback na sua conta! Esse saldo é acumulado e se aplica de forma 100% automática no fechamento de qualquer carrinho posterior. E o melhor: o cashback não expira nunca!";
+  } else if (txt.includes("caderno") || txt.includes("mochila") || txt.includes("estojo") || txt.includes("caneta") || txt.includes("lapis") || txt.includes("lápis")) {
+    reply =
+      "Nossa linha de produtos premium com selo Capitão é excelente! Temos o Estojo Completo Faber-Castell Capião Edition, o Caderno Universitário Capivara Inteligente e a Mochila Capi-Pack Pro Impermeável. Eles são super elogiados pelos nossos clientes!";
+  }
+
+  return res.json({ text: reply });
+});
+
+// ---------------------------------------------------------------------------
+// AUTH / PERFIL
+// Login e cadastro são do Supabase Auth (front usa supabase.auth e manda o
+// access_token como Bearer). Aqui só expomos identidade e perfil protegido.
+// ---------------------------------------------------------------------------
+app.get("/api/auth/me", ...authenticated, (req, res) => {
+  res.json({
+    id: req.authUser!.id,
+    email: req.authUser!.email,
+    isAdmin: Boolean(req.isAdmin),
+  });
+});
+
+function publicCustomerProfile(row: any) {
+  const customer = db.mapCustomerFromDb(row);
+  // Nunca devolver senha/hash, mesmo que a coluna legada ainda exista.
+  const { password: _password, ...profile } = customer;
+  return {
+    ...profile,
+    cashback: Number(profile.cashback || 0),
+    loyaltyPoints: Number(profile.loyaltyPoints || 0),
+    addresses: profile.addresses || [],
+    photo:
+      profile.photo ||
+      "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150",
+  };
+}
+
+function assertSelfOrAdmin(req: Request, res: Response): boolean {
+  if (req.isAdmin || req.params.id === req.authUser!.id) return true;
+  res
+    .status(403)
+    .json({ error: "Você só pode acessar o seu próprio perfil." });
+  return false;
+}
+
+// Perfil do cliente (customers.id = uid do Supabase Auth): próprio ou admin.
+app.get("/api/auth/profile/:id", ...authenticated, async (req, res) => {
+  if (!assertSelfOrAdmin(req, res)) return;
+  try {
+    const { data, error } = await supabaseAdmin!
+      .from("customers")
+      .select("*")
+      .eq("id", req.params.id)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: "Cliente não encontrado." });
+    return res.json(publicCustomerProfile(data));
+  } catch (error) {
+    console.error("Erro ao buscar perfil do cliente:", error);
+    return res.status(500).json({ error: "Erro ao buscar perfil do cliente." });
+  }
+});
+
+app.put("/api/auth/profile/:id", ...authenticated, async (req, res) => {
+  if (!assertSelfOrAdmin(req, res)) return;
+  const body = isRecord(req.body) ? req.body : {};
+  const fields: Record<string, unknown> = {};
+
+  if (body.name !== undefined) {
+    const name = cleanString(body.name, 120);
+    if (!name) return res.status(400).json({ error: "Nome inválido." });
+    fields.name = name;
+  }
+  if (body.phone !== undefined) {
+    if (typeof body.phone !== "string" || body.phone.length > 30) {
+      return res.status(400).json({ error: "Telefone inválido." });
+    }
+    fields.phone = body.phone;
+  }
+  if (body.addresses !== undefined) {
+    if (!Array.isArray(body.addresses) || body.addresses.length > 10) {
+      return res.status(400).json({ error: "Endereços inválidos." });
+    }
+    fields.addresses = body.addresses;
+  }
+  if (body.photo !== undefined) {
+    if (typeof body.photo !== "string" || !isValidImageRef(body.photo)) {
+      return res.status(400).json({ error: "Foto inválida." });
+    }
+    fields.photo = body.photo;
+  }
+  // Campos sensíveis: só admin altera (evita cliente inflar o próprio
+  // cashback/pontos ou trocar o e-mail divergindo do Supabase Auth).
+  if (req.isAdmin) {
+    if (body.email !== undefined) {
+      const email = cleanString(body.email, 254);
+      if (!email || !email.includes("@")) {
+        return res.status(400).json({ error: "E-mail inválido." });
+      }
+      fields.email = email.toLowerCase();
+    }
+    if (body.cashback !== undefined) {
+      const cashback = Number(body.cashback);
+      if (!Number.isFinite(cashback) || cashback < 0) {
+        return res.status(400).json({ error: "Cashback inválido." });
+      }
+      fields.cashback = round2(cashback);
+    }
+    const loyalty = body.loyaltyPoints ?? body.loyalty_points;
+    if (loyalty !== undefined) {
+      const points = Number(loyalty);
+      if (!Number.isInteger(points) || points < 0) {
+        return res.status(400).json({ error: "Pontos de fidelidade inválidos." });
+      }
+      fields.loyalty_points = points;
+    }
+  }
+
+  if (Object.keys(fields).length === 0) {
+    return res
+      .status(400)
+      .json({ error: "Nenhum campo válido para atualizar." });
+  }
+
+  try {
+    const { data, error } = await supabaseAdmin!
+      .from("customers")
+      .update(fields)
+      .eq("id", req.params.id)
+      .select()
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: "Cliente não encontrado." });
+    return res.json(publicCustomerProfile(data));
+  } catch (error) {
+    console.error("Erro ao atualizar perfil do cliente:", error);
+    return res
+      .status(500)
+      .json({ error: "Erro ao atualizar perfil do cliente." });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Login/cadastro legados (senha própria na tabela customers, hash SHA-256).
+// Com Supabase Auth configurado — ou em produção/Vercel — estão DESATIVADOS
+// (410): o login passa a ser o do Supabase Auth. Só funcionam em dev local
+// sem Supabase, para não quebrar a demo offline.
+// ---------------------------------------------------------------------------
+const legacyAuthEnabled =
+  !isSupabaseAuthConfigured &&
+  process.env.NODE_ENV !== "production" &&
+  !process.env.VERCEL;
+
+function legacyAuthGate(_req: Request, res: Response, next: NextFunction) {
+  if (!legacyAuthEnabled) {
+    return res.status(410).json({
+      error:
+        "Login/cadastro por esta rota foram desativados. Use o login do Supabase Auth.",
+    });
+  }
+  return next();
+}
+
+app.post(
+  "/api/auth/login",
+  rateLimit(10, "legacy-login"),
+  legacyAuthGate,
+  async (req, res) => {
+    const email = cleanString(req.body?.email, 254);
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    if (!email || !password) {
+      return res.status(400).json({ error: "E-mail e senha são obrigatórios." });
+    }
+    try {
+      const customer = await db.getCustomerByEmail(email);
+      if (!customer || customer.password !== db.hashPassword(password)) {
+        return res.status(401).json({ error: "E-mail ou senha incorretos." });
+      }
+      return res.json(publicCustomerProfile(customer));
+    } catch (error) {
+      console.error("Erro no login legado (dev):", error);
+      return res.status(500).json({ error: "Erro ao efetuar login." });
+    }
+  }
+);
+
+app.post(
+  "/api/auth/register",
+  rateLimit(10, "legacy-register"),
+  legacyAuthGate,
+  async (req, res) => {
+    const name = cleanString(req.body?.name, 120);
+    const email = cleanString(req.body?.email, 254);
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    const phone =
+      typeof req.body?.phone === "string" ? req.body.phone.slice(0, 30) : "";
+    if (!name || !email || !email.includes("@") || password.length < 6) {
+      return res.status(400).json({
+        error: "Nome, e-mail válido e senha com ao menos 6 caracteres são obrigatórios.",
+      });
+    }
+    try {
+      const existing = await db.getCustomerByEmail(email);
+      if (existing) {
+        return res.status(400).json({ error: "E-mail já cadastrado." });
+      }
+      const created = await db.addCustomer({
+        id: `cust-${Date.now()}`,
+        name,
+        email: email.toLowerCase(),
+        password: db.hashPassword(password),
+        phone,
+        addresses: [],
+        cashback: 0,
+        loyalty_points: 0,
+        photo: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150",
+      });
+      return res.status(201).json(publicCustomerProfile(created));
+    } catch (error) {
+      console.error("Erro no cadastro legado (dev):", error);
+      return res.status(500).json({ error: "Erro ao registrar usuário." });
+    }
+  }
+);
+
+// ---------------------------------------------------------------------------
+// 404 da API + tratamento de erros (JSON, sem vazar stack/detalhes)
+// ---------------------------------------------------------------------------
+app.use("/api", (_req, res) => {
+  res.status(404).json({ error: "Rota não encontrada." });
+});
+
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+  if (err?.type === "entity.too.large") {
+    return res
+      .status(413)
+      .json({ error: "Arquivo/corpo muito grande (limite de 2 MB)." });
+  }
+  if (err instanceof SyntaxError && "body" in err) {
+    return res.status(400).json({ error: "JSON inválido no corpo da requisição." });
+  }
+  console.error("Erro não tratado na API:", err);
+  return res.status(500).json({ error: "Erro interno do servidor." });
+});
+
+export default app;

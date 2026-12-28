@@ -4,7 +4,6 @@ import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
 import { INITIAL_PRODUCTS } from "./types";
 import type { Product, Order } from "./types";
-import { encryptData, decryptData } from "./lib/cryptoUtils";
 
 // Initialize Supabase Client if credentials exist
 const supabaseUrl = process.env.SUPABASE_URL || "";
@@ -85,7 +84,22 @@ export function mapOrderToDb(o: any): any {
     tracking_code: o.trackingCode || null,
     status_history: o.statusHistory || [],
     pix_receipt: o.pixReceipt || null,
-    pix_confirmed: o.pixConfirmed || false
+    pix_confirmed: o.pixConfirmed || false,
+    coupon_code: o.couponCode || null,
+    subtotal: Number(o.subtotal || 0),
+    shipping_cost: Number(o.shippingCost || 0),
+    coupon_discount: Number(o.couponDiscount || 0),
+    cashback_used: Number(o.cashbackUsed || 0),
+    cashback_earned: Number(o.cashbackEarned || 0),
+    loyalty_points_earned: Number(o.loyaltyPointsEarned || 0),
+    payment_provider: o.paymentProvider || null,
+    payment_id: o.paymentId || null,
+    payment_status: o.paymentStatus || "pending",
+    pix_qr_code: o.pixQrCode || null,
+    pix_qr_code_base64: o.pixQrCodeBase64 || null,
+    pix_ticket_url: o.pixTicketUrl || null,
+    pix_expires_at: o.pixExpiresAt || null,
+    paid_at: o.paidAt || null
   };
 }
 
@@ -102,7 +116,22 @@ export function mapOrderFromDb(o: any): Order {
     trackingCode: o.tracking_code || "",
     statusHistory: o.status_history || [],
     pixReceipt: o.pix_receipt || undefined,
-    pixConfirmed: o.pix_confirmed || false
+    pixConfirmed: o.pix_confirmed || false,
+    couponCode: o.coupon_code || null,
+    subtotal: Number(o.subtotal || 0),
+    shippingCost: Number(o.shipping_cost || 0),
+    couponDiscount: Number(o.coupon_discount || 0),
+    cashbackUsed: Number(o.cashback_used || 0),
+    cashbackEarned: Number(o.cashback_earned || 0),
+    loyaltyPointsEarned: Number(o.loyalty_points_earned || 0),
+    paymentProvider: o.payment_provider || null,
+    paymentId: o.payment_id || null,
+    paymentStatus: o.payment_status || "pending",
+    pixQrCode: o.pix_qr_code || null,
+    pixQrCodeBase64: o.pix_qr_code_base64 || null,
+    pixTicketUrl: o.pix_ticket_url || null,
+    pixExpiresAt: o.pix_expires_at || null,
+    paidAt: o.paid_at || null
   };
 }
 
@@ -166,8 +195,10 @@ function readLocalProducts(): Product[] {
   try {
     if (fs.existsSync(PRODUCTS_FILE)) {
       const data = fs.readFileSync(PRODUCTS_FILE, "utf-8").trim();
-      const decrypted = data.startsWith("ENC:") ? decryptData(data) : data;
-      return JSON.parse(decrypted);
+      // Arquivos legados "ENC:" (falsa criptografia removida) são descartados.
+      if (data.startsWith("ENC:")) return INITIAL_PRODUCTS;
+      const parsed = JSON.parse(data);
+      return Array.isArray(parsed) ? parsed : INITIAL_PRODUCTS;
     }
   } catch (error) {
     console.error("Local DB: Erro ao ler produtos do arquivo:", error);
@@ -191,8 +222,10 @@ function readLocalOrders(): Order[] {
   try {
     if (fs.existsSync(ORDERS_FILE)) {
       const data = fs.readFileSync(ORDERS_FILE, "utf-8").trim();
-      const decrypted = data.startsWith("ENC:") ? decryptData(data) : data;
-      return JSON.parse(decrypted);
+      // Arquivos legados "ENC:" (falsa criptografia removida) são descartados.
+      if (data.startsWith("ENC:")) return [] ;
+      const parsed = JSON.parse(data);
+      return Array.isArray(parsed) ? parsed : [];
     }
   } catch (error) {
     console.error("Local DB: Erro ao ler pedidos do arquivo:", error);
@@ -216,35 +249,16 @@ function readLocalCustomers(): any[] {
   try {
     if (fs.existsSync(CUSTOMERS_FILE)) {
       const data = fs.readFileSync(CUSTOMERS_FILE, "utf-8").trim();
-      const decrypted = data.startsWith("ENC:") ? decryptData(data) : data;
-      return JSON.parse(decrypted);
+      // Arquivos legados "ENC:" (falsa criptografia removida) são descartados.
+      if (data.startsWith("ENC:")) return [] ;
+      const parsed = JSON.parse(data);
+      return Array.isArray(parsed) ? parsed : [];
     }
   } catch (error) {
     console.error("Local DB: Erro ao ler clientes do arquivo:", error);
   }
-  return [
-    {
-      id: "cust-1",
-      name: "Gabriela Connor",
-      email: "gabiconnor18@gmail.com",
-      password: hashPassword("123456"),
-      phone: "(11) 98122-4321",
-      cashback: 12.50,
-      loyalty_points: 120,
-      addresses: [
-        {
-          id: "addr-1",
-          street: "Av. Brigadeiro Luís Antônio, 1200",
-          number: "Apto 45",
-          city: "São Paulo",
-          state: "SP",
-          zipCode: "01318-001",
-          isDefault: true
-        }
-      ],
-      photo: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150"
-    }
-  ];
+  // Sem usuário padrão: autenticação é via Supabase Auth.
+  return [];
 }
 
 function writeLocalCustomers(customers: any[]) {
@@ -263,20 +277,16 @@ function readLocalAdmins(): any[] {
   try {
     if (fs.existsSync(ADMINS_FILE)) {
       const data = fs.readFileSync(ADMINS_FILE, "utf-8").trim();
-      const decrypted = data.startsWith("ENC:") ? decryptData(data) : data;
-      return JSON.parse(decrypted);
+      // Arquivos legados "ENC:" (falsa criptografia removida) são descartados.
+      if (data.startsWith("ENC:")) return [] ;
+      const parsed = JSON.parse(data);
+      return Array.isArray(parsed) ? parsed : [];
     }
   } catch (error) {
     console.error("Local DB: Erro ao ler admins do arquivo:", error);
   }
-  return [
-    {
-      id: "admin-1",
-      name: "Admin Capitão",
-      email: "admin@capitao.com",
-      password: hashPassword("admin")
-    }
-  ];
+  // Sem admin padrão: admin é quem está na tabela `admins` (user_id).
+  return [];
 }
 
 function writeLocalAdmins(admins: any[]) {

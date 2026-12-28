@@ -1,24 +1,203 @@
 import { createClient } from "@supabase/supabase-js";
-import type { Product, Order, User } from "./types";
+import type { Session, User as AuthUser } from "@supabase/supabase-js";
+import type { Coupon, Product, Order, User } from "./types";
 
-// Client-side Supabase configuration
+// ----------------------------------------------------
+// CLIENTE SUPABASE (front-end)
+// ----------------------------------------------------
+// Configuração exclusivamente pelas variáveis públicas do Vite:
+//   VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY
+// Sem elas NÃO existe login: o app roda em modo vitrine (catálogo local)
+// e nenhuma autenticação é simulada.
 const metaEnv = (import.meta as any).env || {};
 const supabaseUrl = metaEnv.VITE_SUPABASE_URL || "";
-const supabaseKey = metaEnv.VITE_SUPABASE_KEY || metaEnv.VITE_SUPABASE_ANON_KEY || "";
+const supabaseAnonKey = metaEnv.VITE_SUPABASE_ANON_KEY || "";
 
-export const supabase = supabaseUrl && supabaseKey ? createClient(supabaseUrl, supabaseKey) : null;
+export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
-// Helper to hash passwords in frontend using Web Crypto API (SHA-256)
-export async function hashPasswordFrontend(password: string): Promise<string> {
-  try {
-    const msgUint8 = new TextEncoder().encode(password);
-    const hashBuffer = await window.crypto.subtle.digest("SHA-256", msgUint8);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-  } catch (e) {
-    console.error("Erro ao gerar hash no frontend, usando plain-text fallback:", e);
-    return password;
+export const supabase = isSupabaseConfigured
+  ? createClient(supabaseUrl, supabaseAnonKey)
+  : null;
+
+export const SUPABASE_NOT_CONFIGURED_MSG =
+  "Login indisponível: o Supabase não está configurado neste ambiente (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY ausentes). Você está navegando em modo vitrine.";
+
+function requireSupabase() {
+  if (!supabase) throw new Error(SUPABASE_NOT_CONFIGURED_MSG);
+  return supabase;
+}
+
+// ----------------------------------------------------
+// AUTENTICAÇÃO REAL (Supabase Auth, e-mail/senha)
+// ----------------------------------------------------
+// Senhas nunca são comparadas nem hasheadas no front: quem valida é o
+// Supabase Auth. A sessão (não flags de localStorage) é a fonte de verdade.
+
+function translateAuthError(message: string): string {
+  const m = message.toLowerCase();
+  if (m.includes("invalid login credentials")) return "E-mail ou senha inválidos.";
+  if (m.includes("email not confirmed")) return "Confirme seu e-mail antes de entrar. Verifique sua caixa de entrada.";
+  if (m.includes("already registered") || m.includes("already been registered")) return "E-mail já cadastrado. Tente entrar.";
+  if (m.includes("password should be at least")) return "A senha é muito curta. Use pelo menos 6 caracteres.";
+  if (m.includes("invalid email")) return "E-mail inválido.";
+  if (m.includes("rate limit") || m.includes("too many requests")) return "Muitas tentativas. Aguarde alguns minutos e tente novamente.";
+  return message;
+}
+
+export async function authSignIn(email: string, password: string): Promise<Session> {
+  const client = requireSupabase();
+  const { data, error } = await client.auth.signInWithPassword({
+    email: email.trim().toLowerCase(),
+    password,
+  });
+  if (error) throw new Error(translateAuthError(error.message));
+  if (!data.session) throw new Error("Não foi possível iniciar a sessão. Tente novamente.");
+  return data.session;
+}
+
+export interface SignUpResult {
+  session: Session | null;
+  /** true quando o projeto exige confirmação por e-mail antes do 1º login. */
+  needsEmailConfirmation: boolean;
+}
+
+export async function authSignUp(
+  name: string,
+  email: string,
+  password: string,
+  phone: string
+): Promise<SignUpResult> {
+  const client = requireSupabase();
+  const { data, error } = await client.auth.signUp({
+    email: email.trim().toLowerCase(),
+    password,
+    options: { data: { name: name.trim(), phone: phone.trim() } },
+  });
+  if (error) throw new Error(translateAuthError(error.message));
+
+  // Com sessão imediata, garante a linha de perfil ligada ao auth.users.
+  // Best-effort: se a tabela/colunas ainda não existirem, o perfil é
+  // derivado dos metadados do Auth (ver fetchUserProfile).
+  if (data.session && data.user) {
+    await upsertOwnProfile(data.user.id, name.trim(), email.trim().toLowerCase(), phone.trim());
   }
+
+  return { session: data.session, needsEmailConfirmation: !data.session };
+}
+
+export async function authSignOut(): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase.auth.signOut();
+  if (error) throw new Error(translateAuthError(error.message));
+}
+
+export async function authGetSession(): Promise<Session | null> {
+  if (!supabase) return null;
+  const { data } = await supabase.auth.getSession();
+  return data.session;
+}
+
+/** Assina mudanças de sessão. Retorna função para cancelar a assinatura. */
+export function authOnSessionChange(callback: (session: Session | null) => void): () => void {
+  if (!supabase) return () => {};
+  const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+    callback(session);
+  });
+  return () => data.subscription.unsubscribe();
+}
+
+/**
+ * Admin é quem tem linha na tabela `admins` (user_id = auth.users.id).
+ * Qualquer erro (tabela/RLS) resulta em "não é admin" — nunca o contrário.
+ */
+export async function checkIsAdmin(userId: string): Promise<boolean> {
+  if (!supabase) return false;
+  try {
+    const { data, error } = await supabase
+      .from("admins")
+      .select("user_id")
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (error) {
+      console.warn("checkIsAdmin: não foi possível consultar a tabela admins:", error.message);
+      return false;
+    }
+    return Boolean(data);
+  } catch (err) {
+    console.warn("checkIsAdmin: falha inesperada:", err);
+    return false;
+  }
+}
+
+// ----------------------------------------------------
+// PERFIL DO CLIENTE (profiles/customers ligada a auth.users)
+// ----------------------------------------------------
+export function mapCustomerFromDb(c: any): User {
+  return {
+    id: c.id,
+    name: c.name || "",
+    email: c.email || "",
+    phone: c.phone || "",
+    addresses: Array.isArray(c.addresses) ? c.addresses : [],
+    cashback: Number(c.cashback || 0),
+    loyaltyPoints: Number(c.loyalty_points ?? c.loyaltyPoints ?? 0),
+    photo: c.photo || "",
+  };
+}
+
+async function upsertOwnProfile(id: string, name: string, email: string, phone: string): Promise<void> {
+  if (!supabase) return;
+  for (const table of ["profiles", "customers"]) {
+    const { error } = await supabase.from(table).upsert({ id, name, email, phone });
+    if (!error) return;
+    console.warn(`upsertOwnProfile: tabela ${table} indisponível:`, error.message);
+  }
+}
+
+/**
+ * Busca o perfil do usuário logado em `profiles` (ou `customers`, conforme
+ * o schema vigente), sempre pelo id do auth.users. Se não houver linha,
+ * monta o perfil a partir dos metadados do Auth — sem inventar saldo,
+ * endereços ou qualquer dado de outro usuário.
+ */
+export async function fetchUserProfile(authUser: AuthUser): Promise<User> {
+  const fallback: User = {
+    id: authUser.id,
+    name: (authUser.user_metadata?.name as string) || "",
+    email: authUser.email || "",
+    phone: (authUser.user_metadata?.phone as string) || "",
+    addresses: [],
+    cashback: 0,
+    loyaltyPoints: 0,
+    photo: `https://ui-avatars.com/api/?name=${encodeURIComponent(
+      (authUser.user_metadata?.name as string) || authUser.email || "Cliente"
+    )}&background=1565C0&color=fff`,
+  };
+  if (!supabase) return fallback;
+
+  for (const table of ["profiles", "customers"]) {
+    try {
+      const { data, error } = await supabase
+        .from(table)
+        .select("*")
+        .eq("id", authUser.id)
+        .maybeSingle();
+      if (!error && data) {
+        const profile = mapCustomerFromDb(data);
+        return {
+          ...profile,
+          name: profile.name || fallback.name,
+          email: profile.email || fallback.email,
+          phone: profile.phone || fallback.phone,
+          photo: profile.photo || fallback.photo,
+        };
+      }
+      if (error) console.warn(`fetchUserProfile: tabela ${table} indisponível:`, error.message);
+    } catch (err) {
+      console.warn(`fetchUserProfile: falha ao ler ${table}:`, err);
+    }
+  }
+  return fallback;
 }
 
 // ----------------------------------------------------
@@ -71,7 +250,26 @@ export function mapOrderFromDb(o: any): Order {
     deliveryOption: o.delivery_option || "",
     address: o.address || {},
     trackingCode: o.tracking_code || "",
-    statusHistory: o.status_history || []
+    statusHistory: o.status_history || [],
+    pixReceipt: o.pix_receipt || undefined,
+    pixConfirmed: o.pix_confirmed || false,
+    couponCode: o.coupon_code ?? o.couponCode ?? null,
+    subtotal: Number(o.subtotal || 0),
+    shippingCost: Number(o.shipping_cost ?? o.shippingCost ?? 0),
+    couponDiscount: Number(o.coupon_discount ?? o.couponDiscount ?? 0),
+    cashbackUsed: Number(o.cashback_used ?? o.cashbackUsed ?? 0),
+    cashbackEarned: Number(o.cashback_earned ?? o.cashbackEarned ?? 0),
+    loyaltyPointsEarned: Number(o.loyalty_points_earned ?? o.loyaltyPointsEarned ?? 0),
+    paymentProvider: o.payment_provider ?? o.paymentProvider ?? null,
+    paymentId: o.payment_id ?? o.paymentId ?? null,
+    paymentStatus: o.payment_status ?? o.paymentStatus ?? "pending",
+    pixQrCode: o.pix_qr_code ?? o.pixQrCode ?? null,
+    pixQrCodeBase64: o.pix_qr_code_base64 ?? o.pixQrCodeBase64 ?? null,
+    pixTicketUrl: o.pix_ticket_url ?? o.pixTicketUrl ?? null,
+    pixExpiresAt: o.pix_expires_at ?? o.pixExpiresAt ?? null,
+    paidAt: o.paid_at ?? o.paidAt ?? null,
+    cashbackBalance: o.cashbackBalance !== undefined ? Number(o.cashbackBalance) : undefined,
+    loyaltyPointsBalance: o.loyaltyPointsBalance !== undefined ? Number(o.loyaltyPointsBalance) : undefined
   };
 }
 
@@ -90,45 +288,24 @@ export function mapOrderToDb(o: any): any {
   };
 }
 
-export function mapCustomerFromDb(c: any): any {
-  return {
-    id: c.id,
-    name: c.name,
-    email: c.email,
-    password: c.password,
-    phone: c.phone || "",
-    addresses: c.addresses || [],
-    cashback: Number(c.cashback || 0),
-    loyaltyPoints: Number(c.loyalty_points || 0),
-    photo: c.photo || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150"
-  };
-}
-
-export function mapCustomerToDb(c: any): any {
-  return {
-    id: c.id,
-    name: c.name,
-    email: c.email,
-    password: c.password,
-    phone: c.phone || "",
-    addresses: c.addresses || [],
-    cashback: Number(c.cashback || 0),
-    loyalty_points: Number(c.loyaltyPoints || 0),
-    photo: c.photo || ""
-  };
-}
-
 // ----------------------------------------------------
-// SAFE FETCH UTILITY
+// SAFE FETCH UTILITY (com Authorization da sessão)
 // ----------------------------------------------------
 /**
- * Safely fetches JSON from the API, preventing SyntaxError when the server returns HTML (e.g. 404 pages).
+ * Busca JSON da API /api/* enviando `Authorization: Bearer <access_token>`
+ * sempre que houver sessão do Supabase Auth. Sem sessão, vai sem header
+ * (rotas públicas) — nunca com token inventado.
  */
 async function safeFetchJson(url: string, options?: RequestInit): Promise<any> {
-  const res = await fetch(url, options);
+  const headers = new Headers(options?.headers);
+  const session = await authGetSession();
+  if (session?.access_token) {
+    headers.set("Authorization", `Bearer ${session.access_token}`);
+  }
+
+  const res = await fetch(url, { ...options, headers });
   const text = await res.text();
-  
-  // Try parsing as JSON
+
   let data: any = null;
   try {
     data = JSON.parse(text);
@@ -139,23 +316,22 @@ async function safeFetchJson(url: string, options?: RequestInit): Promise<any> {
       throw new Error("Resposta inválida do servidor (HTML recebido em vez de JSON)");
     }
   }
-  
+
   if (!res.ok) {
     throw new Error(data?.error || data?.message || `Erro do servidor (${res.status})`);
   }
-  
+
   return data;
 }
 
 // ----------------------------------------------------
-// HYBRID DATA METHODS (API -> Supabase fallback)
+// HYBRID DATA METHODS (API -> Supabase direto)
 // ----------------------------------------------------
+// Escrita que falha nos dois caminhos LANÇA erro: quem chama decide a
+// mensagem honesta ("registrado só localmente" etc.). Nada aqui finge
+// sucesso no servidor devolvendo o objeto local.
 
-/**
- * Fetch all products
- */
 export async function clientGetProducts(): Promise<Product[]> {
-  // 1. Try local server API first
   try {
     const data = await safeFetchJson("/api/products");
     if (Array.isArray(data) && data.length > 0) {
@@ -165,13 +341,11 @@ export async function clientGetProducts(): Promise<Product[]> {
     console.warn("clientGetProducts: Falha ao obter produtos via API, tentando Supabase...", error);
   }
 
-  // 2. Fallback directly to Supabase client
   if (supabase) {
     try {
       const { data, error } = await supabase.from("products").select("*");
       if (error) throw error;
       if (data && data.length > 0) {
-        console.log("Produtos carregados diretamente do Supabase!");
         return data.map(mapProductFromDb);
       }
     } catch (sbError) {
@@ -179,12 +353,9 @@ export async function clientGetProducts(): Promise<Product[]> {
     }
   }
 
-  throw new Error("Não foi possível carregar produtos.");
+  throw new Error("Não foi possível carregar produtos do servidor.");
 }
 
-/**
- * Fetch all orders
- */
 export async function clientGetOrders(): Promise<Order[]> {
   try {
     const data = await safeFetchJson("/api/orders");
@@ -205,42 +376,89 @@ export async function clientGetOrders(): Promise<Order[]> {
     }
   }
 
-  throw new Error("Não foi possível carregar pedidos.");
+  throw new Error("Não foi possível carregar pedidos do servidor.");
+}
+
+export interface PlaceOrderPayload {
+  items: { productId: string; quantity: number }[];
+  paymentMethod: string;
+  deliveryOption: string;
+  address: Order["address"];
+  couponCode: string | null;
+  useCashback?: boolean;
 }
 
 /**
- * Save order
+ * Cria o pedido SOMENTE pela API (RPC transacional no servidor: estoque,
+ * cupom e cashback atômicos; total recalculado lá). Sem fallback direto no
+ * Supabase, que furaria a transação. Lança erro se não confirmar.
  */
-export async function clientAddOrder(order: Order): Promise<Order> {
-  try {
-    return await safeFetchJson("/api/orders", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(mapOrderToDb(order))
-    });
-  } catch (error) {
-    console.warn("clientAddOrder: Falha via API, tentando Supabase...", error);
-  }
-
-  if (supabase) {
-    try {
-      const { data, error } = await supabase.from("orders").insert([mapOrderToDb(order)]).select();
-      if (error) throw error;
-      if (data && data[0]) {
-        return mapOrderFromDb(data[0]);
-      }
-    } catch (sbError) {
-      console.error("clientAddOrder Supabase Error:", sbError);
-    }
-  }
-
-  // Return the locally generated order as fallback if both failed
-  return order;
+export async function clientAddOrder(payload: PlaceOrderPayload): Promise<Order> {
+  const data = await safeFetchJson("/api/orders", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return mapOrderFromDb(data);
 }
 
-/**
- * Update order status
- */
+/** PIX está ativo? (Mercado Pago configurado no servidor; sem chaves aqui.) */
+export async function clientGetPaymentConfig(): Promise<{
+  pixEnabled: boolean;
+  onDeliveryEnabled: boolean;
+}> {
+  const data = await safeFetchJson("/api/payments/config");
+  return {
+    pixEnabled: Boolean(data?.pixEnabled),
+    onDeliveryEnabled: data?.onDeliveryEnabled !== false,
+  };
+}
+
+// ----------------------------------------------------
+// CUPONS (admin gerencia; cliente só valida um código)
+// ----------------------------------------------------
+export async function clientValidateCoupon(
+  code: string,
+  items: { productId: string; quantity: number }[]
+): Promise<{ coupon: Coupon; subtotal: number; discount: number }> {
+  return await safeFetchJson("/api/coupons/validate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code, items }),
+  });
+}
+
+export async function clientGetCoupons(): Promise<Coupon[]> {
+  const data = await safeFetchJson("/api/coupons");
+  return Array.isArray(data) ? data : [];
+}
+
+export async function clientCreateCoupon(coupon: Coupon): Promise<Coupon> {
+  return await safeFetchJson("/api/coupons", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(coupon),
+  });
+}
+
+export async function clientUpdateCoupon(
+  code: string,
+  fields: Partial<Coupon>
+): Promise<Coupon> {
+  return await safeFetchJson(`/api/coupons/${encodeURIComponent(code)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(fields),
+  });
+}
+
+export async function clientDeleteCoupon(code: string): Promise<boolean> {
+  await safeFetchJson(`/api/coupons/${encodeURIComponent(code)}`, {
+    method: "DELETE",
+  });
+  return true;
+}
+
 export async function clientUpdateOrderStatus(id: string, status: string, history: any[]): Promise<any> {
   try {
     return await safeFetchJson(`/api/orders/${id}/status`, {
@@ -253,24 +471,17 @@ export async function clientUpdateOrderStatus(id: string, status: string, histor
   }
 
   if (supabase) {
-    try {
-      const { data, error } = await supabase.from("orders").update({
-        status,
-        status_history: history
-      }).eq("id", id).select();
-      if (error) throw error;
-      if (data && data[0]) return mapOrderFromDb(data[0]);
-    } catch (sbError) {
-      console.error("clientUpdateOrderStatus Supabase Error:", sbError);
-    }
+    const { data, error } = await supabase.from("orders").update({
+      status,
+      status_history: history
+    }).eq("id", id).select();
+    if (error) throw new Error(`Status não atualizado no servidor: ${error.message}`);
+    if (data && data[0]) return mapOrderFromDb(data[0]);
   }
 
-  throw new Error("Não foi possível atualizar o pedido.");
+  throw new Error("Não foi possível atualizar o pedido no servidor.");
 }
 
-/**
- * Update order with PIX receipt
- */
 export async function clientUploadPixReceipt(id: string, pixReceipt: string, history: any[]): Promise<any> {
   try {
     return await safeFetchJson(`/api/orders/${id}/pix-receipt`, {
@@ -283,26 +494,18 @@ export async function clientUploadPixReceipt(id: string, pixReceipt: string, his
   }
 
   if (supabase) {
-    try {
-      const { data, error } = await supabase.from("orders").update({
-        pix_receipt: pixReceipt,
-        pix_confirmed: false,
-        status_history: history
-      }).eq("id", id).select();
-      if (error) throw error;
-      if (data && data[0]) return mapOrderFromDb(data[0]);
-    } catch (sbError) {
-      console.error("clientUploadPixReceipt Supabase Error:", sbError);
-    }
+    const { data, error } = await supabase.from("orders").update({
+      pix_receipt: pixReceipt,
+      pix_confirmed: false,
+      status_history: history
+    }).eq("id", id).select();
+    if (error) throw new Error(`Comprovante não enviado ao servidor: ${error.message}`);
+    if (data && data[0]) return mapOrderFromDb(data[0]);
   }
 
-  // Fallback locally
-  return { id, pixReceipt, pixConfirmed: false, statusHistory: history };
+  throw new Error("Comprovante não enviado ao servidor. Tente novamente.");
 }
 
-/**
- * Confirm PIX payment
- */
 export async function clientConfirmPixPayment(id: string, history: any[]): Promise<any> {
   try {
     return await safeFetchJson(`/api/orders/${id}/confirm-pix`, {
@@ -314,174 +517,21 @@ export async function clientConfirmPixPayment(id: string, history: any[]): Promi
   }
 
   if (supabase) {
-    try {
-      const { data, error } = await supabase.from("orders").update({
-        pix_confirmed: true,
-        status: "Preparando",
-        status_history: history
-      }).eq("id", id).select();
-      if (error) throw error;
-      if (data && data[0]) return mapOrderFromDb(data[0]);
-    } catch (sbError) {
-      console.error("clientConfirmPixPayment Supabase Error:", sbError);
-    }
+    const { data, error } = await supabase.from("orders").update({
+      pix_confirmed: true,
+      status: "Preparando",
+      status_history: history
+    }).eq("id", id).select();
+    if (error) throw new Error(`PIX não confirmado no servidor: ${error.message}`);
+    if (data && data[0]) return mapOrderFromDb(data[0]);
   }
 
-  // Fallback locally
-  return { id, pixConfirmed: true, status: "Preparando", statusHistory: history };
+  throw new Error("PIX não confirmado no servidor. Tente novamente.");
 }
 
 /**
- * Register a customer
- */
-export async function clientRegisterCustomer(name: string, email: string, secret: string, phone: string): Promise<User> {
-  const hashedPassword = await hashPasswordFrontend(secret);
-  const newCustomerObj = {
-    id: `cust-${Date.now()}`,
-    name,
-    email,
-    password: hashedPassword,
-    phone: phone || "(11) 98122-4321",
-    addresses: [
-      {
-        id: `addr-${Date.now()}`,
-        street: "Av. Brigadeiro Luís Antônio, 1200",
-        number: "Apto 45",
-        city: "São Paulo",
-        state: "SP",
-        zipCode: "01318-001",
-        isDefault: true
-      }
-    ],
-    cashback: 12.50,
-    loyaltyPoints: 120,
-    photo: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150"
-  };
-
-  try {
-    const data = await safeFetchJson("/api/auth/register", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, email, password: secret, phone })
-    });
-    if (data && data.id) return data;
-  } catch (error: any) {
-    console.warn("clientRegisterCustomer: Falha via API, tentando Supabase...", error);
-    if (error.message && error.message.includes("E-mail já cadastrado")) {
-      throw error;
-    }
-  }
-
-  // Register directly via Supabase
-  if (supabase) {
-    try {
-      // Check if email already exists
-      const { data: existing, error: checkError } = await supabase.from("customers").select("id").ilike("email", email.trim().toLowerCase());
-      if (checkError) throw checkError;
-
-      if (existing && existing.length > 0) {
-        throw new Error("E-mail já cadastrado.");
-      }
-
-      const dbCustomer = mapCustomerToDb(newCustomerObj);
-      const { data, error } = await supabase.from("customers").insert([dbCustomer]).select();
-      if (error) {
-        console.error("clientRegisterCustomer Supabase error:", error);
-        throw error;
-      }
-      if (data && data[0]) {
-        return mapCustomerFromDb(data[0]);
-      }
-    } catch (dbError: any) {
-      console.warn("clientRegisterCustomer: Falha ao cadastrar no Supabase, usando LocalStorage fallback...", dbError);
-      if (dbError.message && dbError.message.includes("E-mail já cadastrado")) {
-        throw dbError;
-      }
-    }
-  }
-
-  // If no Supabase, return local customer (LocalStorage fallback handles persistence)
-  return newCustomerObj;
-}
-
-/**
- * Login a customer
- */
-export async function clientLoginCustomer(email: string, secret: string): Promise<User> {
-  try {
-    const data = await safeFetchJson("/api/auth/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password: secret })
-    });
-    if (data && data.id) return data;
-  } catch (error: any) {
-    console.warn("clientLoginCustomer: Falha via API, tentando Supabase...", error);
-    if (error.message && (error.message.includes("Senha incorreta") || error.message.includes("não cadastrado"))) {
-      throw error;
-    }
-  }
-
-  // Login directly via Supabase
-  if (supabase) {
-    try {
-      const { data, error } = await supabase.from("customers").select("*").ilike("email", email.trim().toLowerCase());
-      if (error) throw error;
-      
-      if (!data || data.length === 0) {
-        throw new Error("Usuário não cadastrado com este e-mail.");
-      }
-      
-      const customer = data[0];
-      const hashedPassword = await hashPasswordFrontend(secret);
-      if (customer.password !== hashedPassword && customer.password !== secret) {
-        throw new Error("Senha incorreta.");
-      }
-      
-      return mapCustomerFromDb(customer);
-    } catch (dbError: any) {
-      console.warn("clientLoginCustomer: Falha ao autenticar no Supabase...", dbError);
-      if (dbError.message && (dbError.message.includes("Senha incorreta") || dbError.message.includes("não cadastrado"))) {
-        throw dbError;
-      }
-    }
-  }
-
-  // Fallback check on LocalStorage / Default credentials
-  if (email.trim().toLowerCase() === "gabiconnor18@gmail.com") {
-    const defaultHash = await hashPasswordFrontend("123456");
-    const secretHash = await hashPasswordFrontend(secret);
-    if (secretHash === defaultHash || secret === "123456") {
-      return {
-        id: "cust-default",
-        name: "Gabriela Connor",
-        email: "gabiconnor18@gmail.com",
-        phone: "(11) 98122-4321",
-        cashback: 12.50,
-        loyaltyPoints: 120,
-        addresses: [
-          {
-            id: "addr-1",
-            street: "Av. Brigadeiro Luís Antônio, 1200",
-            number: "Apto 45",
-            city: "São Paulo",
-            state: "SP",
-            zipCode: "01318-001",
-            isDefault: true
-          }
-        ],
-        photo: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150"
-      };
-    } else {
-      throw new Error("Senha incorreta.");
-    }
-  }
-
-  throw new Error("Não foi possível conectar ao servidor de autenticação.");
-}
-
-/**
- * Update Customer Profile
+ * Atualiza o perfil do usuário logado (id = auth.users.id).
+ * O e-mail de login é do Supabase Auth e não muda por aqui.
  */
 export async function clientUpdateCustomerProfile(id: string, name: string, email: string, phone: string, addresses: any[], cashback?: number, loyaltyPoints?: number): Promise<User> {
   const fields: any = { name, email, phone, addresses };
@@ -494,47 +544,27 @@ export async function clientUpdateCustomerProfile(id: string, name: string, emai
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(fields)
     });
-    if (data && data.id) return data;
+    if (data && data.id) return mapCustomerFromDb(data);
   } catch (error) {
     console.warn("clientUpdateCustomerProfile: Falha via API, tentando Supabase...", error);
   }
 
   if (supabase) {
-    try {
-      const dbFields: any = {
-        name,
-        email,
-        phone,
-        addresses
-      };
-      if (cashback !== undefined) dbFields.cashback = cashback;
-      if (loyaltyPoints !== undefined) dbFields.loyalty_points = loyaltyPoints;
+    const dbFields: any = { name, phone, addresses };
+    if (cashback !== undefined) dbFields.cashback = cashback;
+    if (loyaltyPoints !== undefined) dbFields.loyalty_points = loyaltyPoints;
 
-      const { data, error } = await supabase.from("customers").update(dbFields).eq("id", id).select();
-      if (error) throw error;
-      if (data && data[0]) {
-        return mapCustomerFromDb(data[0]);
-      }
-    } catch (sbError) {
-      console.error("clientUpdateCustomerProfile Supabase Error:", sbError);
+    for (const table of ["profiles", "customers"]) {
+      const { data, error } = await supabase.from(table).update(dbFields).eq("id", id).select();
+      if (!error && data && data[0]) return mapCustomerFromDb(data[0]);
+      if (error) console.warn(`clientUpdateCustomerProfile: tabela ${table} indisponível:`, error.message);
     }
   }
 
-  throw new Error("Não foi possível sincronizar o perfil.");
+  throw new Error("Não foi possível sincronizar o perfil com o servidor.");
 }
 
-/**
- * Add product (Admin)
- */
 export async function clientAddProduct(newProd: Omit<Product, 'id' | 'reviews' | 'relatedProducts' | 'rating'>): Promise<Product> {
-  const p: Product = {
-    ...newProd,
-    id: `prod-${Date.now()}`,
-    rating: 5.0,
-    reviews: [],
-    relatedProducts: []
-  };
-
   try {
     return await safeFetchJson("/api/products", {
       method: "POST",
@@ -546,22 +576,21 @@ export async function clientAddProduct(newProd: Omit<Product, 'id' | 'reviews' |
   }
 
   if (supabase) {
-    try {
-      const dbProd = mapProductToDb(p);
-      const { data, error } = await supabase.from("products").insert([dbProd]).select();
-      if (error) throw error;
-      if (data && data[0]) return mapProductFromDb(data[0]);
-    } catch (sbError) {
-      console.error("clientAddProduct Supabase Error:", sbError);
-    }
+    const p: Product = {
+      ...newProd,
+      id: `prod-${Date.now()}`,
+      rating: 5.0,
+      reviews: [],
+      relatedProducts: []
+    };
+    const { data, error } = await supabase.from("products").insert([mapProductToDb(p)]).select();
+    if (error) throw new Error(`Produto não salvo no servidor: ${error.message}`);
+    if (data && data[0]) return mapProductFromDb(data[0]);
   }
 
-  return p;
+  throw new Error("Produto não salvo no servidor.");
 }
 
-/**
- * Update product (Admin)
- */
 export async function clientUpdateProduct(updated: Product): Promise<Product> {
   try {
     return await safeFetchJson(`/api/products/${updated.id}`, {
@@ -574,42 +603,27 @@ export async function clientUpdateProduct(updated: Product): Promise<Product> {
   }
 
   if (supabase) {
-    try {
-      const dbProd = mapProductToDb(updated);
-      const { data, error } = await supabase.from("products").update(dbProd).eq("id", updated.id).select();
-      if (error) throw error;
-      if (data && data[0]) return mapProductFromDb(data[0]);
-    } catch (sbError) {
-      console.error("clientUpdateProduct Supabase Error:", sbError);
-    }
+    const { data, error } = await supabase.from("products").update(mapProductToDb(updated)).eq("id", updated.id).select();
+    if (error) throw new Error(`Produto não salvo no servidor: ${error.message}`);
+    if (data && data[0]) return mapProductFromDb(data[0]);
   }
 
-  return updated;
+  throw new Error("Produto não salvo no servidor.");
 }
 
-/**
- * Delete product (Admin)
- */
 export async function clientDeleteProduct(productId: string): Promise<boolean> {
   try {
-    await safeFetchJson(`/api/products/${productId}`, {
-      method: "DELETE"
-    });
+    await safeFetchJson(`/api/products/${productId}`, { method: "DELETE" });
     return true;
   } catch (error) {
     console.warn("clientDeleteProduct: Falha via API, tentando Supabase...", error);
   }
 
   if (supabase) {
-    try {
-      const { error } = await supabase.from("products").delete().eq("id", productId);
-      if (error) throw error;
-      return true;
-    } catch (sbError) {
-      console.error("clientDeleteProduct Supabase Error:", sbError);
-    }
+    const { error } = await supabase.from("products").delete().eq("id", productId);
+    if (error) throw new Error(`Produto não removido no servidor: ${error.message}`);
+    return true;
   }
 
-  return true;
+  throw new Error("Produto não removido no servidor.");
 }
-

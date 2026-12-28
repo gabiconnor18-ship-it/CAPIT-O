@@ -21,6 +21,7 @@ function AppContent() {
     user, 
     addNotification,
     isLogged,
+    authConfigured,
     loginCustomer,
     registerCustomer,
     logoutCustomer
@@ -50,6 +51,8 @@ function AppContent() {
   const [authName, setAuthName] = useState("");
   const [authPhone, setAuthPhone] = useState("");
   const [authError, setAuthError] = useState("");
+  const [authInfo, setAuthInfo] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
 
   // LGPD Consent state
   const [lgpdAccepted, setLgpdAccepted] = useState(() => {
@@ -83,17 +86,30 @@ function AppContent() {
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError("");
+    setAuthInfo("");
+    if (!authConfigured) {
+      setAuthError("Login indisponível: Supabase não configurado neste ambiente. Você está em modo vitrine.");
+      return;
+    }
+    if (!authEmail.trim() || !authPassword) {
+      setAuthError("E-mail e senha são obrigatórios.");
+      return;
+    }
+    setAuthBusy(true);
     try {
       if (authMode === 'login') {
-        const emailToUse = authEmail.trim() || "gabiconnor18@gmail.com";
-        const passToUse = authPassword || "123456";
-        await loginCustomer(emailToUse, passToUse);
-      } else if (authMode === 'register') {
-        if (!authName.trim() || !authEmail.trim() || !authPassword) {
+        await loginCustomer(authEmail.trim(), authPassword);
+      } else {
+        if (!authName.trim()) {
           setAuthError("Nome, e-mail e senha são obrigatórios.");
           return;
         }
-        await registerCustomer(authName.trim(), authEmail.trim(), authPassword, authPhone.trim());
+        const result = await registerCustomer(authName.trim(), authEmail.trim(), authPassword, authPhone.trim());
+        if (result.needsEmailConfirmation) {
+          setAuthInfo("Cadastro criado! Confirme seu e-mail (verifique a caixa de entrada) para poder entrar.");
+          setAuthPassword("");
+          return;
+        }
       }
       setShowLoginModal(false);
       setAuthEmail("");
@@ -102,23 +118,9 @@ function AppContent() {
       setAuthPhone("");
     } catch (err: any) {
       setAuthError(err.message || "Erro ao efetuar autenticação.");
+    } finally {
+      setAuthBusy(false);
     }
-  };
-
-  const handleQuickLogin = (method: string) => {
-    // Left as support fallback for social icons
-    setAuthError("");
-    const dummyEmail = method === 'google' ? 'google.user@capitao.com' : 'social.user@capitao.com';
-    loginCustomer(dummyEmail, "123456").then(() => {
-      setShowLoginModal(false);
-    }).catch(() => {
-      // Create user if not exists
-      registerCustomer(method === 'google' ? 'Google User' : 'Social User', dummyEmail, "123456", "(11) 99999-8888").then(() => {
-        setShowLoginModal(false);
-      }).catch(err => {
-        setAuthError(err.message || "Falha no login social.");
-      });
-    });
   };
 
   const acceptLgpd = () => {
@@ -157,6 +159,12 @@ function AppContent() {
                 onOpenSchoolList={() => setActiveExtra('school_list')}
                 onOpenScanner={() => setActiveExtra('scanner')}
               />
+
+              {!authConfigured && (
+                <div className="bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 text-[11px] font-bold text-center px-4 py-2 border-b border-amber-200 dark:border-amber-900">
+                  Modo vitrine: login e área do cliente indisponíveis neste ambiente (Supabase não configurado). Você pode navegar pelo catálogo normalmente.
+                </div>
+              )}
 
               {/* Main Web dashboard content area */}
               <div className="max-w-7xl mx-auto px-4 py-6 flex-1 w-full text-left">
@@ -302,6 +310,20 @@ function AppContent() {
                 </div>
               )}
 
+              {authInfo && (
+                <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 rounded-2xl text-[10px] font-bold text-left flex items-start gap-2 border border-emerald-200 dark:border-emerald-900">
+                  <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{authInfo}</span>
+                </div>
+              )}
+
+              {!authConfigured && (
+                <div className="p-3 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 rounded-2xl text-[10px] font-bold text-left flex items-start gap-2 border border-amber-200 dark:border-amber-900">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>Login indisponível: o Supabase não está configurado neste ambiente. O app está em modo vitrine (somente catálogo).</span>
+                </div>
+              )}
+
               {/* Main inputs */}
               <form onSubmit={handleAuthSubmit} className="space-y-3 text-left">
                 {authMode === 'register' && (
@@ -369,9 +391,14 @@ function AppContent() {
 
                 <button
                   type="submit"
-                  className="w-full text-white font-extrabold py-2.5 rounded-2xl text-xs cursor-pointer shadow-md shadow-blue-500/10 hover:shadow-blue-500/20 transition-all mt-4 bg-gradient-to-r from-blue-700 to-blue-600 hover:from-blue-800 hover:to-blue-700 active:scale-[0.98]"
+                  disabled={!authConfigured || authBusy}
+                  className="w-full text-white font-extrabold py-2.5 rounded-2xl text-xs shadow-md shadow-blue-500/10 transition-all mt-4 bg-gradient-to-r from-blue-700 to-blue-600 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  {authMode === 'login' ? "Acessar Minha Conta" : "Criar Conta & Ganhar R$ 12,50"}
+                  {!authConfigured
+                    ? "Login indisponível (modo vitrine)"
+                    : authBusy
+                      ? "Aguarde..."
+                      : authMode === 'login' ? "Acessar Minha Conta" : "Criar Conta"}
                 </button>
               </form>
 
@@ -383,19 +410,23 @@ function AppContent() {
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
-                    <button 
-                      onClick={() => handleQuickLogin('google')}
-                      className="flex items-center justify-center gap-1 py-2 px-1 border border-gray-200 dark:border-gray-850 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-2xl text-[10px] font-bold cursor-pointer dark:text-white transition-all hover:scale-[1.02] active:scale-[0.98]"
+                    <button
+                      type="button"
+                      disabled
+                      title="Login social em breve"
+                      className="flex items-center justify-center gap-1 py-2 px-1 border border-gray-200 dark:border-gray-850 rounded-2xl text-[10px] font-bold dark:text-white opacity-50 cursor-not-allowed"
                     >
                       <span className="text-xs">🌐</span>
-                      <span className="ml-1 text-[9px]">Google</span>
+                      <span className="ml-1 text-[9px]">Google (em breve)</span>
                     </button>
-                    <button 
-                      onClick={() => handleQuickLogin('apple')}
-                      className="flex items-center justify-center gap-1 py-2 px-1 border border-gray-200 dark:border-gray-850 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-2xl text-[10px] font-bold cursor-pointer dark:text-white transition-all hover:scale-[1.02] active:scale-[0.98]"
+                    <button
+                      type="button"
+                      disabled
+                      title="Login social em breve"
+                      className="flex items-center justify-center gap-1 py-2 px-1 border border-gray-200 dark:border-gray-850 rounded-2xl text-[10px] font-bold dark:text-white opacity-50 cursor-not-allowed"
                     >
                       <span className="text-xs">🍎</span>
-                      <span className="ml-1 text-[9px]">Apple</span>
+                      <span className="ml-1 text-[9px]">Apple (em breve)</span>
                     </button>
                   </div>
                 </>

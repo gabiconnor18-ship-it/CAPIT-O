@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { User, MapPin, History, Gift, Award, Settings, CheckCircle2, Truck, ChevronRight, X, Clock, HelpCircle, Save, FileText } from 'lucide-react';
 
 export const CustomerProfile: React.FC = () => {
-  const { user, orders, updateUserProfile, logoutCustomer, whatsappNumber, whatsappMessage, isAdmin, confirmPixPayment, updateOrderStatus } = useApp();
+  const { user, orders, updateUserProfile, logoutCustomer, whatsappNumber, whatsappMessage, isAdmin, confirmPixPayment, updateOrderStatus, coupons, addCoupon, toggleCouponStatus, deleteCoupon } = useApp();
   
   // Tab control: 'history' | 'loyalty' | 'settings' | 'admin'
   const [activeTab, setActiveTab] = useState<'history' | 'loyalty' | 'settings' | 'admin'>('history');
@@ -27,6 +27,27 @@ export const CustomerProfile: React.FC = () => {
     setPhone(user.phone);
     setAddress(user.addresses[0]?.street || "");
   }, [user]);
+
+  // Cupons (admin): gerenciados no servidor via API.
+  const [couponForm, setCouponForm] = useState({ code: '', discountType: 'percent' as 'percent' | 'fixed', value: '', minPurchase: '' });
+  const [couponMsg, setCouponMsg] = useState('');
+  const handleCreateCoupon = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCouponMsg('');
+    try {
+      await addCoupon({
+        code: couponForm.code.trim().toUpperCase(),
+        discountType: couponForm.discountType,
+        value: Number(couponForm.value),
+        minPurchase: Number(couponForm.minPurchase || 0),
+        isActive: true,
+      });
+      setCouponForm({ code: '', discountType: 'percent', value: '', minPurchase: '' });
+      setCouponMsg('Cupom criado no servidor.');
+    } catch (err: any) {
+      setCouponMsg(err?.message || 'Não foi possível criar o cupom.');
+    }
+  };
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -311,7 +332,7 @@ export const CustomerProfile: React.FC = () => {
                   🛡️ Painel de Controle de Vendas & Recebíveis
                 </h3>
                 <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-relaxed">
-                  Gerencie pedidos, verifique comprovantes PIX e confirme o faturamento em tempo real.
+                  Gerencie pedidos e cupons. PIX do Mercado Pago confirma sozinho pelo webhook; confirmação manual é só para casos excepcionais.
                 </p>
               </div>
               <div className="flex gap-2">
@@ -324,6 +345,50 @@ export const CustomerProfile: React.FC = () => {
                   <p className="text-base font-black text-blue-500">{orders.filter(o => o.paymentMethod === 'PIX' && !o.pixConfirmed).length}</p>
                 </div>
               </div>
+            </div>
+
+
+            {/* Cupons: tabela no Supabase, gerenciada via API (só admin) */}
+            <div className="bg-white dark:bg-gray-800 p-4 rounded-3xl border border-slate-100 dark:border-gray-700 space-y-3">
+              <h4 className="text-xs font-bold text-gray-800 dark:text-white uppercase tracking-tight">🏷️ Cupons de Desconto (servidor)</h4>
+              <form onSubmit={handleCreateCoupon} className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <input value={couponForm.code} onChange={e => setCouponForm(f => ({ ...f, code: e.target.value.toUpperCase() }))} placeholder="CÓDIGO" required className="bg-gray-50 dark:bg-gray-900 border border-slate-100 dark:border-gray-700 px-3 py-2 rounded-xl text-xs uppercase outline-none" />
+                <select value={couponForm.discountType} onChange={e => setCouponForm(f => ({ ...f, discountType: e.target.value as 'percent' | 'fixed' }))} className="bg-gray-50 dark:bg-gray-900 border border-slate-100 dark:border-gray-700 px-3 py-2 rounded-xl text-xs outline-none">
+                  <option value="percent">% desconto</option>
+                  <option value="fixed">R$ desconto</option>
+                </select>
+                <input value={couponForm.value} onChange={e => setCouponForm(f => ({ ...f, value: e.target.value }))} placeholder="Valor" type="number" min="0" step="0.01" required className="bg-gray-50 dark:bg-gray-900 border border-slate-100 dark:border-gray-700 px-3 py-2 rounded-xl text-xs outline-none" />
+                <input value={couponForm.minPurchase} onChange={e => setCouponForm(f => ({ ...f, minPurchase: e.target.value }))} placeholder="Compra mínima R$" type="number" min="0" step="0.01" className="bg-gray-50 dark:bg-gray-900 border border-slate-100 dark:border-gray-700 px-3 py-2 rounded-xl text-xs outline-none" />
+                <button type="submit" className="bg-[#1565C0] hover:bg-[#1565C0]/90 text-white font-bold px-4 py-2 rounded-xl text-xs cursor-pointer">Criar cupom</button>
+              </form>
+              {couponMsg && <p className="text-[10px] font-bold text-gray-500">{couponMsg}</p>}
+              {coupons.length === 0 ? (
+                <p className="text-[11px] text-gray-400">Nenhum cupom carregado do servidor.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {coupons.map(coupon => (
+                    <div key={coupon.code} className="flex flex-wrap items-center justify-between gap-2 bg-gray-50 dark:bg-gray-900/60 border border-gray-100 dark:border-gray-800 rounded-xl px-3 py-2 text-xs">
+                      <span className="font-bold text-gray-800 dark:text-white">{coupon.code}</span>
+                      <span className="text-gray-500">
+                        {coupon.discountType === 'percent' ? `${coupon.value}%` : `R$ ${coupon.value.toFixed(2)}`}
+                        {coupon.minPurchase > 0 ? ` acima de R$ ${coupon.minPurchase.toFixed(2)}` : ''}
+                        {` • usos: ${coupon.redemptionCount ?? 0}${coupon.maxRedemptions ? `/${coupon.maxRedemptions}` : ''}`}
+                      </span>
+                      <span className={coupon.isActive ? 'text-emerald-600 font-bold' : 'text-red-500 font-bold'}>
+                        {coupon.isActive ? 'Ativo' : 'Inativo'}
+                      </span>
+                      <span className="flex gap-1.5">
+                        <button onClick={() => toggleCouponStatus(coupon.code).catch(err => setCouponMsg(err?.message || 'Erro ao alterar cupom.'))} className="bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer">
+                          {coupon.isActive ? 'Desativar' : 'Ativar'}
+                        </button>
+                        <button onClick={() => deleteCoupon(coupon.code).catch(err => setCouponMsg(err?.message || 'Erro ao remover cupom.'))} className="bg-red-50 hover:bg-red-100 text-red-600 px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer">
+                          Excluir
+                        </button>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {orders.length === 0 ? (
@@ -412,21 +477,13 @@ export const CustomerProfile: React.FC = () => {
                                 </div>
                               </div>
                               
-                              {/* Document simulation / Actual Base64 rendering */}
-                              <div className="border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden bg-white dark:bg-gray-900 p-3.5 space-y-2 text-[10px] text-gray-550 max-w-sm">
-                                <div className="flex justify-between items-center border-b border-gray-100 pb-1 font-bold">
-                                  <span>BANCO LIQUIDANTE S.A.</span>
-                                  <span className="text-emerald-600">RECEBIDO</span>
-                                </div>
-                                <div className="space-y-1 font-mono">
-                                  <div>ID Transação: <span className="font-bold text-gray-800 dark:text-white">E{order.id}93820983</span></div>
-                                  <div>Destinatário: <span className="font-bold text-gray-800 dark:text-white">Capitão Embalagens Ltda</span></div>
-                                  <div>Valor Recebido: <span className="font-bold text-emerald-600">R$ {order.total.toFixed(2)}</span></div>
-                                  <div>Autenticação: <span className="text-gray-400">7A83B47CE91A837</span></div>
-                                </div>
+                              <div className="text-[10px] text-gray-500 space-y-1">
+                                <div>Status do pagamento: <span className="font-bold">{order.paymentStatus || (order.pixConfirmed ? 'approved' : 'pending')}</span></div>
+                                {order.paymentId && <div>ID Mercado Pago: <span className="font-mono font-bold">{order.paymentId}</span></div>}
+                                <div>Valor do pedido: <span className="font-bold text-emerald-600">R$ {order.total.toFixed(2)}</span></div>
                                 {order.pixReceipt && order.pixReceipt.startsWith("data:image/") && (
                                   <div className="border border-gray-100 dark:border-gray-800 rounded-lg overflow-hidden mt-2">
-                                    <img src={order.pixReceipt} alt="Comprovante" className="w-full max-h-36 object-contain" />
+                                    <img src={order.pixReceipt} alt="Comprovante enviado pelo cliente" className="w-full max-h-36 object-contain" />
                                   </div>
                                 )}
                               </div>
@@ -437,7 +494,7 @@ export const CustomerProfile: React.FC = () => {
                                   className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold px-4 py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-md shadow-emerald-500/10 hover:shadow-emerald-500/20 active:scale-98 transition-all"
                                 >
                                   <CheckCircle2 className="w-4 h-4" />
-                                  Confirmar Crédito em Conta & Liberar Pedido
+                                  Confirmar PIX manualmente & Liberar Pedido
                                 </button>
                               ) : (
                                 <div className="text-emerald-600 dark:text-emerald-400 font-extrabold flex items-center gap-1.5 text-xs">
@@ -448,7 +505,7 @@ export const CustomerProfile: React.FC = () => {
                           ) : (
                             <div className="bg-gray-50 dark:bg-gray-850 p-3 rounded-2xl text-[10px] text-gray-400 flex items-center gap-2">
                               <Clock className="w-4 h-4 text-gray-300" />
-                              <span>O cliente ainda não enviou o comprovante bancário deste pagamento PIX.</span>
+                              <span>Aguardando confirmação automática do Mercado Pago (webhook). Nenhum comprovante é necessário.</span>
                             </div>
                           )}
                         </div>

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { AdminPanel } from './components/AdminPanel';
-import { ShieldCheck, Lock, Mail, Eye, EyeOff, AlertCircle, LogOut } from 'lucide-react';
+import { ShieldCheck, Lock, Mail, Eye, EyeOff, AlertCircle } from 'lucide-react';
 
 /**
  * Aplicativo de ADMINISTRAÇÃO da Capitão Embalagens (rota /admin).
@@ -144,32 +144,9 @@ function AdminContent() {
     );
   }
 
+  // Logado como admin: sistema de gestão com menu lateral (AdminPanel).
   return (
-    <div className="min-h-screen bg-gray-100 dark:bg-gray-950">
-      <header className="bg-gray-950 text-white border-b border-amber-500/40">
-        <div className="max-w-7xl mx-auto px-4 py-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="w-10 h-10 bg-amber-400 rounded-2xl flex items-center justify-center">
-              <ShieldCheck className="w-5 h-5 text-slate-900" />
-            </span>
-            <div className="text-left">
-              <h1 className="text-sm font-black tracking-tight leading-tight">Capitão Embalagens — Administração</h1>
-              <p className="text-[11px] text-gray-400">{user.email}</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => void logoutCustomer()}
-            className="bg-gray-800 hover:bg-gray-700 text-gray-200 font-bold px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
-          >
-            <LogOut className="w-4 h-4" /> Sair
-          </button>
-        </div>
-      </header>
-      <main className="max-w-7xl mx-auto px-4 py-6">
-        <AdminPanel />
-      </main>
-    </div>
+    <AdminPanel userEmail={user.email} onLogout={() => void logoutCustomer()} />
   );
 }
 

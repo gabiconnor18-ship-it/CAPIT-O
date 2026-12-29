@@ -12,8 +12,8 @@
  *    `supabase.auth.getUser(token)` com a service role (só servidor).
  *  - Admin = linha em `admins(user_id uuid primary key)` para o uid.
  *  - Sem SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY, rotas protegidas -> 503
- *    (fail closed). Leitura pública (produtos/health/chat) segue com o
- *    fallback local existente do dbService.
+ *    (fail closed). Produtos vêm só da tabela `products`: sem banco ou
+ *    com a tabela vazia, a lista pública é vazia (sem seed fictício).
  *  - Total do pedido é recalculado no servidor a partir dos preços da
  *    fonte de produtos; o total enviado pelo cliente é ignorado.
  */
@@ -264,7 +264,7 @@ app.get("/api/health", (_req, res) => {
 // ---------------------------------------------------------------------------
 app.get("/api/products", async (_req, res) => {
   try {
-    // Fonte existente (Supabase via dbService ou fallback local/seed).
+    // Só o banco: tabela vazia/sem Supabase = lista vazia honesta.
     const products = await db.getProducts();
     res.json(products);
   } catch (error) {
@@ -292,6 +292,10 @@ function parseProductFields(
   for (const field of PRODUCT_STRING_FIELDS) {
     if (body[field] !== undefined) {
       const max = field === "description" ? 2000 : 200;
+      // Código/SKU é opcional no cadastro: em branco, o servidor gera um.
+      if (field === "code" && typeof body[field] === "string" && !body[field].trim()) {
+        continue;
+      }
       const value =
         field === "description" || field === "brand"
           ? typeof body[field] === "string" && body[field].length <= max
@@ -300,8 +304,8 @@ function parseProductFields(
           : cleanString(body[field], max);
       if (value === null) return { error: `Campo inválido: ${field}.` };
       fields[field] = value;
-    } else if (!partial && (field === "name" || field === "category" || field === "code")) {
-      return { error: `Campos obrigatórios ausentes: name, price, category ou code.` };
+    } else if (!partial && (field === "name" || field === "category")) {
+      return { error: `Campos obrigatórios ausentes: name, price ou category.` };
     }
   }
 
@@ -312,7 +316,7 @@ function parseProductFields(
     }
     fields.price = round2(price);
   } else if (!partial) {
-    return { error: "Campos obrigatórios ausentes: name, price, category ou code." };
+    return { error: "Campos obrigatórios ausentes: name, price ou category." };
   }
 
   if (body.promoPrice !== undefined) {
@@ -344,10 +348,11 @@ function parseProductFields(
   }
 
   if (body.image !== undefined) {
-    if (typeof body.image !== "string" || !isValidImageRef(body.image)) {
+    // Imagem é opcional: string vazia = sem foto (não recusa o cadastro).
+    if (typeof body.image !== "string" || (body.image.trim() && !isValidImageRef(body.image.trim()))) {
       return { error: "Imagem inválida." };
     }
-    fields.image = body.image;
+    fields.image = body.image.trim();
   }
 
   if (body.relatedProducts !== undefined) {
@@ -380,7 +385,8 @@ app.post("/api/products", ...adminOnly, async (req, res) => {
     rating: 5.0,
     stock: parsed.fields.stock ?? 0,
     category: parsed.fields.category!,
-    code: parsed.fields.code!,
+    // Sem código informado, gera um SKU único para não travar o cadastro.
+    code: parsed.fields.code || `SKU-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`,
     image:
       parsed.fields.image ||
       "https://images.unsplash.com/photo-1513542789411-b6a5d4f31634?w=500",
@@ -1490,7 +1496,7 @@ Políticas e Informações Úteis da Loja:
 - Cupons: podem existir cupons ativos; o cliente digita o código no carrinho e o sistema valida. Não prometa códigos nem percentuais específicos.
 - Formas de Pagamento: PIX pelo Mercado Pago quando disponível no checkout (QR Code gerado após finalizar o pedido) ou pagamento na entrega/retirada. Não prometa desconto no PIX, cartão online nem boleto.
 - Cashback e Fidelidade: Todas as compras rendem 5% de cashback direto no perfil do cliente, aplicado de forma automática em fechar qualquer carrinho posterior. Não expira!
-- Produtos de destaque: Estojo Completo Faber-Castell Capião Edition, Caderno Universitário Capivara Inteligente, Mochila Capi-Pack Pro Impermeável, Kit Canetas Stabilo, Caixa de Lápis Faber-Castell 72 cores SuperSoft.
+- Produtos: o catálogo real é o da loja (cadastrado pela administração). Nunca invente nomes, preços ou estoque de produtos; se não souber, oriente o cliente a conferir o catálogo na loja.
 
 Responda à mensagem do usuário respeitando este contexto de forma concisa (máximo de 3 parágrafos).`;
 
@@ -1529,7 +1535,7 @@ Responda à mensagem do usuário respeitando este contexto de forma concisa (má
       "Na Capitão Embalagens, cada compra que você faz te devolve 5% do valor em cashback na sua conta! Esse saldo é acumulado e se aplica de forma 100% automática no fechamento de qualquer carrinho posterior. E o melhor: o cashback não expira nunca!";
   } else if (txt.includes("caderno") || txt.includes("mochila") || txt.includes("estojo") || txt.includes("caneta") || txt.includes("lapis") || txt.includes("lápis")) {
     reply =
-      "Nossa linha de produtos premium com selo Capitão é excelente! Temos o Estojo Completo Faber-Castell Capião Edition, o Caderno Universitário Capivara Inteligente e a Mochila Capi-Pack Pro Impermeável. Eles são super elogiados pelos nossos clientes!";
+      "Você pode conferir os produtos disponíveis, preços e estoque direto no catálogo da loja. Se um item não aparecer lá, ele ainda não está cadastrado para venda.";
   }
 
   return res.json({ text: reply });

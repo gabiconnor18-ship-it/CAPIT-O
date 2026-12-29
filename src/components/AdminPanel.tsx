@@ -346,6 +346,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
           {module === 'pdv' && (
             <PdvModule
               orders={orders} products={products} refreshOrders={refreshOrders}
+              onGoCatalog={() => go('catalog')}
               addManualOrder={addManualOrder}
               confirmPixPayment={confirmPixPayment} updateOrderStatus={updateOrderStatus}
             />
@@ -375,7 +376,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
             />
           )}
           {module === 'stock' && (
-            <StockModule products={products} updateProduct={updateProduct} />
+            <StockModule products={products} updateProduct={updateProduct} onGoCatalog={() => go('catalog')} />
           )}
         </main>
       </div>
@@ -456,9 +457,10 @@ function HomeModule({ go, pendingCount, lowStockCount }: {
 
 /* ---------------- PDV: quadro de pedidos ---------------- */
 
-function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPixPayment, updateOrderStatus }: {
+function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPixPayment, updateOrderStatus, onGoCatalog }: {
   orders: Order[];
   products: Product[];
+  onGoCatalog: () => void;
   refreshOrders: () => Promise<Order[]>;
   addManualOrder: (payload: ManualOrderPayload) => Promise<Order>;
   confirmPixPayment: (id: string) => void;
@@ -533,6 +535,20 @@ function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPix
         <p className="text-[11px] text-gray-400 max-w-6xl mx-auto">
           Toque em Balcão ou Delivery para cadastrar um pedido novo e adicionar os produtos.
         </p>
+        {products.length === 0 && (
+          <div className="max-w-6xl mx-auto bg-amber-500/15 border border-amber-400/50 text-amber-100 rounded-2xl px-4 py-3 flex flex-wrap items-center gap-3">
+            <AlertTriangle className="w-5 h-5 shrink-0 text-amber-300" />
+            <p className="text-sm font-bold flex-1 min-w-[220px]">
+              Nenhum produto cadastrado ainda. Cadastre o primeiro produto no Catálogo para poder adicionar itens ao pedido.
+            </p>
+            <button
+              type="button" onClick={onGoCatalog}
+              className="bg-orange-500 hover:bg-orange-400 text-white font-black px-4 py-2.5 rounded-xl text-sm flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all shrink-0"
+            >
+              <Plus className="w-4 h-4" /> Cadastrar primeiro produto
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="px-3 sm:px-6 space-y-3 max-w-6xl mx-auto w-full">
@@ -609,6 +625,7 @@ function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPix
         <NewOrderForm
           initialChannel={formChannel}
           products={products}
+          onGoCatalog={() => { setFormChannel(null); onGoCatalog(); }}
           addManualOrder={addManualOrder}
           onClose={() => setFormChannel(null)}
           onCreated={onOrderCreated}
@@ -624,9 +641,10 @@ const MANUAL_PAYMENTS = ['Dinheiro', 'PIX', 'Cartão', 'Pagar na entrega'] as co
 const productUnitPrice = (p: Product) =>
   p.promoPrice && p.promoPrice > 0 && p.promoPrice < p.price ? p.promoPrice : p.price;
 
-function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCreated }: {
+function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCreated, onGoCatalog }: {
   initialChannel: 'balcao' | 'delivery';
   products: Product[];
+  onGoCatalog: () => void;
   addManualOrder: (payload: ManualOrderPayload) => Promise<Order>;
   onClose: () => void;
   onCreated: (order: Order) => void;
@@ -822,7 +840,20 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
             </div>
             <div className="max-h-72 overflow-y-auto divide-y divide-gray-100 -mx-1 px-1">
               {catalog.length === 0 && (
-                <p className="text-sm text-gray-500 py-6 text-center">Nenhum produto encontrado.</p>
+                products.length === 0 ? (
+                  <div className="py-6 text-center space-y-3">
+                    <p className="text-sm font-bold text-gray-700">Nenhum produto cadastrado ainda.</p>
+                    <p className="text-xs text-gray-500">Cadastre um produto no Catálogo antes de adicionar itens ao pedido.</p>
+                    <button
+                      type="button" onClick={onGoCatalog}
+                      className="bg-orange-500 hover:bg-orange-400 text-white font-black px-4 py-2.5 rounded-xl text-sm inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all"
+                    >
+                      <Plus className="w-4 h-4" /> Cadastrar primeiro produto
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-sm text-gray-500 py-6 text-center">Nenhum produto encontrado nessa busca.</p>
+                )
               )}
               {catalog.map(p => {
                 const qty = quantities[p.id] || 0;
@@ -1479,9 +1510,9 @@ function SoldModule({ rows, hasOrders }: { rows: SoldRow[]; hasOrders: boolean }
 
 function ProductsModule({ products, addProduct, updateProduct, deleteProduct }: {
   products: Product[];
-  addProduct: (data: any) => void;
-  updateProduct: (p: Product) => void;
-  deleteProduct: (id: string) => void;
+  addProduct: (data: any) => Promise<Product>;
+  updateProduct: (p: Product) => Promise<Product>;
+  deleteProduct: (id: string) => Promise<void>;
 }) {
   const emptyForm = { name: '', description: '', brand: '', price: '', promoPrice: '', stock: '', category: CATEGORIES[0] || 'Outros', code: '', image: '' };
   const [form, setForm] = useState(emptyForm);
@@ -1502,7 +1533,14 @@ function ProductsModule({ products, addProduct, updateProduct, deleteProduct }: 
 
   const cancelEdit = () => { setEditing(null); setForm(emptyForm); setMsg(''); };
 
-  const handleSave = (e: React.FormEvent) => {
+  const [saving, setSaving] = useState(false);
+
+  const focusForm = () => {
+    document.getElementById('product-name-input')?.focus();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     const data = {
       name: form.name.trim(),
@@ -1519,22 +1557,35 @@ function ProductsModule({ products, addProduct, updateProduct, deleteProduct }: 
       setMsg('Informe nome e preço válido do produto.');
       return;
     }
-    if (editing) {
-      updateProduct({ ...editing, ...data });
-      setMsg(`Produto "${data.name}" atualizado.`);
-    } else {
-      addProduct(data);
-      setMsg(`Produto "${data.name}" cadastrado.`);
+    setSaving(true);
+    setMsg('');
+    try {
+      if (editing) {
+        await updateProduct({ ...editing, ...data });
+        setMsg(`Produto "${data.name}" atualizado no banco.`);
+      } else {
+        await addProduct(data);
+        setMsg(`Produto "${data.name}" cadastrado no banco e já pode ser vendido no PDV.`);
+      }
+      setEditing(null);
+      setForm(emptyForm);
+    } catch (err: any) {
+      // Não finge cadastro: se não salvou no banco, o produto não existe.
+      setMsg(err?.message || 'Não foi possível salvar o produto no banco. Confira e tente de novo.');
+    } finally {
+      setSaving(false);
     }
-    setEditing(null);
-    setForm(emptyForm);
   };
 
-  const handleDelete = (p: Product) => {
+  const handleDelete = async (p: Product) => {
     if (!window.confirm(`Excluir o produto "${p.name}" do catálogo?`)) return;
-    deleteProduct(p.id);
-    if (editing?.id === p.id) cancelEdit();
-    setMsg(`Produto "${p.name}" excluído.`);
+    try {
+      await deleteProduct(p.id);
+      if (editing?.id === p.id) cancelEdit();
+      setMsg(`Produto "${p.name}" excluído do banco.`);
+    } catch (err: any) {
+      setMsg(err?.message || 'Não foi possível excluir o produto no banco.');
+    }
   };
 
   const visible = products.filter(p =>
@@ -1551,7 +1602,7 @@ function ProductsModule({ products, addProduct, updateProduct, deleteProduct }: 
           {editing ? `Editar produto: ${editing.name}` : 'Cadastrar novo produto'}
         </h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="Nome do produto *" required className={inputClass} />
+          <input id="product-name-input" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="Nome do produto *" required className={inputClass} />
           <input value={form.brand} onChange={e => setForm(f => ({ ...f, brand: e.target.value }))} placeholder="Marca" className={inputClass} />
           <input value={form.price} onChange={e => setForm(f => ({ ...f, price: e.target.value }))} placeholder="Preço R$ *" type="number" min="0" step="0.01" required className={inputClass} />
           <input value={form.promoPrice} onChange={e => setForm(f => ({ ...f, promoPrice: e.target.value }))} placeholder="Preço promocional R$ (opcional)" type="number" min="0" step="0.01" className={inputClass} />
@@ -1560,15 +1611,15 @@ function ProductsModule({ products, addProduct, updateProduct, deleteProduct }: 
             {CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}
             {!CATEGORIES.includes(form.category) && <option value={form.category}>{form.category}</option>}
           </select>
-          <input value={form.code} onChange={e => setForm(f => ({ ...f, code: e.target.value }))} placeholder="Código/SKU" className={inputClass} />
-          <input value={form.image} onChange={e => setForm(f => ({ ...f, image: e.target.value }))} placeholder="URL da imagem" type="url" className={inputClass} />
+          <input value={form.code} onChange={e => setForm(f => ({ ...f, code: e.target.value }))} placeholder="Código/SKU (opcional — geramos se ficar em branco)" className={inputClass} />
+          <input value={form.image} onChange={e => setForm(f => ({ ...f, image: e.target.value }))} placeholder="URL da imagem (opcional)" type="url" className={inputClass} />
         </div>
         <textarea value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} placeholder="Descrição do produto" rows={3} className={inputClass} />
         {msg && <p className="text-[11px] font-bold text-gray-500">{msg}</p>}
         <div className="flex gap-2">
-          <button type="submit" className="bg-orange-500 hover:bg-orange-400 text-white font-extrabold px-5 py-2.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer transition-all active:scale-95">
+          <button type="submit" disabled={saving} className="bg-orange-500 hover:bg-orange-400 disabled:opacity-50 text-white font-extrabold px-5 py-2.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer transition-all active:scale-95">
             {editing ? <Pencil className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-            {editing ? 'Salvar alterações' : 'Cadastrar produto'}
+            {saving ? 'Salvando no banco...' : editing ? 'Salvar alterações' : 'Cadastrar produto'}
           </button>
           {editing && (
             <button type="button" onClick={cancelEdit} className="bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold px-4 py-2.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer">
@@ -1587,7 +1638,21 @@ function ProductsModule({ products, addProduct, updateProduct, deleteProduct }: 
           </div>
         </div>
         {visible.length === 0 ? (
-          <p className="text-sm text-gray-400 py-4 text-center">Nenhum produto encontrado.</p>
+          products.length === 0 ? (
+            <div className="py-8 text-center space-y-3">
+              <Package className="w-10 h-10 text-gray-300 mx-auto" />
+              <p className="text-sm font-extrabold text-gray-800">Nenhum produto cadastrado ainda.</p>
+              <p className="text-xs text-gray-500 max-w-sm mx-auto">Os produtos de exemplo foram apagados. Cadastre os produtos reais da loja aqui — eles salvam no banco e já aparecem na loja e no PDV.</p>
+              <button
+                type="button" onClick={focusForm}
+                className="bg-orange-500 hover:bg-orange-400 text-white font-black px-4 py-2.5 rounded-xl text-sm inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all"
+              >
+                <Plus className="w-4 h-4" /> Cadastrar primeiro produto
+              </button>
+            </div>
+          ) : (
+            <p className="text-sm text-gray-400 py-4 text-center">Nenhum produto encontrado nessa busca.</p>
+          )
         ) : (
           <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
             <table className="w-full text-sm min-w-[620px]">
@@ -1636,9 +1701,10 @@ function ProductsModule({ products, addProduct, updateProduct, deleteProduct }: 
 
 /* ---------------- Estoque ---------------- */
 
-function StockModule({ products, updateProduct }: {
+function StockModule({ products, updateProduct, onGoCatalog }: {
   products: Product[];
-  updateProduct: (p: Product) => void;
+  updateProduct: (p: Product) => Promise<Product>;
+  onGoCatalog: () => void;
 }) {
   const [search, setSearch] = useState('');
   const [sortAsc, setSortAsc] = useState(true);
@@ -1656,12 +1722,16 @@ function StockModule({ products, updateProduct }: {
       p.code.toLowerCase().includes(search.toLowerCase()))
     .sort((a, b) => (sortAsc ? a.stock - b.stock : b.stock - a.stock));
 
-  const saveStock = (p: Product) => {
+  const saveStock = async (p: Product) => {
     const value = Math.max(0, Math.floor(Number(drafts[p.id])));
     if (Number.isNaN(value)) { setMsg('Informe uma quantidade válida.'); return; }
-    updateProduct({ ...p, stock: value });
-    setDrafts(d => { const next = { ...d }; delete next[p.id]; return next; });
-    setMsg(`Estoque de "${p.name}" atualizado para ${value}.`);
+    try {
+      await updateProduct({ ...p, stock: value });
+      setDrafts(d => { const next = { ...d }; delete next[p.id]; return next; });
+      setMsg(`Estoque de "${p.name}" atualizado para ${value} no banco.`);
+    } catch (err: any) {
+      setMsg(err?.message || 'Não foi possível salvar o estoque no banco.');
+    }
   };
 
   return (
@@ -1701,7 +1771,21 @@ function StockModule({ products, updateProduct }: {
         </div>
         {msg && <p className="text-[11px] font-bold text-gray-500">{msg}</p>}
         {visible.length === 0 ? (
-          <p className="text-sm text-gray-400 py-4 text-center">Nenhum produto encontrado.</p>
+          products.length === 0 ? (
+            <div className="py-8 text-center space-y-3">
+              <Boxes className="w-10 h-10 text-gray-300 mx-auto" />
+              <p className="text-sm font-extrabold text-gray-800">Nenhum produto cadastrado ainda.</p>
+              <p className="text-xs text-gray-500 max-w-sm mx-auto">O estoque aparece aqui depois que você cadastrar os produtos reais no Catálogo.</p>
+              <button
+                type="button" onClick={onGoCatalog}
+                className="bg-orange-500 hover:bg-orange-400 text-white font-black px-4 py-2.5 rounded-xl text-sm inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all"
+              >
+                <Plus className="w-4 h-4" /> Cadastrar primeiro produto
+              </button>
+            </div>
+          ) : (
+            <p className="text-sm text-gray-400 py-4 text-center">Nenhum produto encontrado nessa busca.</p>
+          )
         ) : (
           <div className="overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0">
             <table className="w-full text-sm min-w-[620px]">
@@ -1745,7 +1829,7 @@ function StockModule({ products, updateProduct }: {
                         />
                         <button
                           type="button"
-                          onClick={() => saveStock(p)}
+                          onClick={() => void saveStock(p)}
                           disabled={drafts[p.id] === undefined || drafts[p.id] === String(p.stock)}
                           className="bg-gray-900 hover:bg-gray-700 disabled:opacity-40 text-white px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer"
                         >

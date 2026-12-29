@@ -9,7 +9,6 @@ import {
   ChatMessage,
   SchoolListItem,
   GiftListItem,
-  INITIAL_PRODUCTS,
   INITIAL_USER,
   INITIAL_NOTIFICATIONS,
   INITIAL_SCHOOL_LIST,
@@ -97,9 +96,9 @@ interface AppContextType {
   toggleTheme: () => void;
   
   // Admin product/category/coupon actions
-  addProduct: (product: Omit<Product, 'id' | 'reviews' | 'relatedProducts' | 'rating'>) => void;
-  updateProduct: (product: Product) => void;
-  deleteProduct: (productId: string) => void;
+  addProduct: (product: Omit<Product, 'id' | 'reviews' | 'relatedProducts' | 'rating'>) => Promise<Product>;
+  updateProduct: (product: Product) => Promise<Product>;
+  deleteProduct: (productId: string) => Promise<void>;
   addCoupon: (coupon: Coupon) => Promise<void>;
   toggleCouponStatus: (code: string) => Promise<void>;
   deleteCoupon: (code: string) => Promise<void>;
@@ -161,14 +160,21 @@ function plainLocalStorageValue(key: string, fallback: string): string {
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // Load initial states from localStorage if available, otherwise use initial data
-  const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
+  // Produtos vêm só do banco (API/Supabase). Começa vazio: sem seed fictício.
+  const [products, setProducts] = useState<Product[]>([]);
   
   const [cart, setCart] = useState<CartItem[]>(() => {
-    return safeParseLocalStorage('capi_cart', []);
+    // Remove itens dos antigos produtos de exemplo (ids curtos do seed),
+    // que não existem no banco e quebrariam o checkout/pedido.
+    const saved = safeParseLocalStorage<CartItem[]>('capi_cart', []);
+    return Array.isArray(saved)
+      ? saved.filter(item => item?.product?.id && !/^prod-\d{1,3}$/.test(item.product.id))
+      : [];
   });
   
   const [favorites, setFavorites] = useState<string[]>(() => {
-    return safeParseLocalStorage('capi_favorites', []);
+    const saved = safeParseLocalStorage<string[]>('capi_favorites', []);
+    return Array.isArray(saved) ? saved.filter(id => !/^prod-\d{1,3}$/.test(id)) : [];
   });
   
   const [orders, setOrders] = useState<Order[]>([]);
@@ -186,11 +192,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ]);
   
   const [schoolList, setSchoolList] = useState<SchoolListItem[]>(() => {
-    return safeParseLocalStorage('capi_school_list', INITIAL_SCHOOL_LIST);
+    return safeParseLocalStorage('capi_school_list_v2', INITIAL_SCHOOL_LIST);
   });
   
   const [giftList, setGiftList] = useState<GiftListItem[]>(() => {
-    return safeParseLocalStorage('capi_gift_list', INITIAL_GIFT_LIST);
+    return safeParseLocalStorage('capi_gift_list_v2', INITIAL_GIFT_LIST);
   });
   
   const [activeTheme, setActiveTheme] = useState<'light' | 'dark'>(() => {
@@ -220,8 +226,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // é cofre: nada de pedidos/perfil/cupons/chat aqui.)
   useEffect(() => { localStorage.setItem('capi_cart', JSON.stringify(cart)); }, [cart]);
   useEffect(() => { localStorage.setItem('capi_favorites', JSON.stringify(favorites)); }, [favorites]);
-  useEffect(() => { localStorage.setItem('capi_school_list', JSON.stringify(schoolList)); }, [schoolList]);
-  useEffect(() => { localStorage.setItem('capi_gift_list', JSON.stringify(giftList)); }, [giftList]);
+  useEffect(() => { localStorage.setItem('capi_school_list_v2', JSON.stringify(schoolList)); }, [schoolList]);
+  useEffect(() => { localStorage.setItem('capi_gift_list_v2', JSON.stringify(giftList)); }, [giftList]);
   useEffect(() => { localStorage.setItem('capi_theme', activeTheme); }, [activeTheme]);
   useEffect(() => {
     if (activeTheme === 'dark') {
@@ -233,15 +239,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => { localStorage.setItem('capi_whatsapp_number', whatsappNumber); }, [whatsappNumber]);
   useEffect(() => { localStorage.setItem('capi_whatsapp_message', whatsappMessage); }, [whatsappMessage]);
 
-  // Catálogo: servidor se houver; senão permanece o catálogo local (vitrine).
+  // Catálogo: só o banco. Vazio = nenhum produto real cadastrado ainda.
   useEffect(() => {
     clientGetProducts()
-      .then(data => {
-        if (data && data.length > 0) {
-          setProducts(data);
-        }
-      })
-      .catch(err => console.log("Catálogo local (modo vitrine/fallback):", err));
+      .then(data => setProducts(Array.isArray(data) ? data : []))
+      .catch(err => {
+        console.log("Produtos não carregados do servidor:", err);
+        setProducts([]);
+      });
   }, []);
 
   // Sessão Supabase Auth: estado inicial + onAuthStateChange.
@@ -671,59 +676,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Admin Actions
-  const addProduct = (newProd: Omit<Product, 'id' | 'reviews' | 'relatedProducts' | 'rating'>) => {
-    clientAddProduct(newProd)
-    .then(backendProduct => {
-      setProducts(prev => [backendProduct, ...prev]);
-      addNotification("Novo Produto Cadastrado! 📝", `O produto "${backendProduct.name}" foi inserido no estoque do servidor.`);
-    })
-    .catch(err => {
-      console.error("Erro ao cadastrar produto no servidor:", err);
-      // Fallback local list update
-      const p: Product = {
-        ...newProd,
-        id: `prod-${Date.now()}`,
-        rating: 5.0,
-        reviews: [],
-        relatedProducts: []
-      };
-      setProducts(prev => [p, ...prev]);
-      addNotification("Novo Produto Cadastrado! 📝", `O produto "${p.name}" foi inserido no estoque localmente (offline).`);
-    });
+  // Produto só entra na lista depois de salvo no banco (mesma fonte do
+  // pedido manual/PDV). Se o servidor recusar, o erro sobe para a tela —
+  // nada de produto "local" que depois não existe para vender.
+  const addProduct = async (
+    newProd: Omit<Product, 'id' | 'reviews' | 'relatedProducts' | 'rating'>
+  ): Promise<Product> => {
+    const backendProduct = await clientAddProduct(newProd);
+    setProducts(prev => [backendProduct, ...prev.filter(p => p.id !== backendProduct.id)]);
+    addNotification("Novo Produto Cadastrado! 📝", `O produto "${backendProduct.name}" foi salvo no banco e já pode ser vendido.`);
+    return backendProduct;
   };
 
-  const updateProduct = (updated: Product) => {
-    clientUpdateProduct(updated)
-    .then(backendProduct => {
-      setProducts(prev => prev.map(p => p.id === updated.id ? backendProduct : p));
-      addNotification("Produto Sincronizado! ⚙️", `O produto "${updated.name}" foi salvo com sucesso no servidor.`);
-    })
-    .catch(err => {
-      console.error("Erro ao atualizar produto no servidor:", err);
-      // Fallback local update
-      setProducts(prev => prev.map(p => p.id === updated.id ? updated : p));
-      addNotification("Produto Atualizado! ⚙️", `O produto "${updated.name}" teve seus dados salvos localmente.`);
-    });
+  const updateProduct = async (updated: Product): Promise<Product> => {
+    const backendProduct = await clientUpdateProduct(updated);
+    setProducts(prev => prev.map(p => p.id === updated.id ? backendProduct : p));
+    addNotification("Produto Sincronizado! ⚙️", `O produto "${backendProduct.name}" foi salvo no servidor.`);
+    return backendProduct;
   };
 
-  const deleteProduct = (productId: string) => {
+  const deleteProduct = async (productId: string): Promise<void> => {
     const p = products.find(prod => prod.id === productId);
-
-    clientDeleteProduct(productId)
-    .then(() => {
-      setProducts(prev => prev.filter(p => p.id !== productId));
-      if (p) {
-        addNotification("Produto Removido! 🗑️", `O produto "${p.name}" foi removido do estoque do servidor.`);
-      }
-    })
-    .catch(err => {
-      console.error("Erro ao remover produto no servidor:", err);
-      // Fallback local delete
-      setProducts(prev => prev.filter(p => p.id !== productId));
-      if (p) {
-        addNotification("Produto Removido! 🗑️", `O produto "${p.name}" foi removido do estoque localmente.`);
-      }
-    });
+    await clientDeleteProduct(productId);
+    setProducts(prev => prev.filter(item => item.id !== productId));
+    if (p) {
+      addNotification("Produto Removido! 🗑️", `O produto "${p.name}" foi removido do banco.`);
+    }
   };
 
   // Cupons são gerenciados no servidor (tabela `coupons`, só admin).

@@ -43,8 +43,8 @@ end $$;
 -- 1. Tabelas
 -- ----------------------------------------------------------------------------
 
--- Produtos do catálogo. id TEXT para manter compatibilidade com os ids que o
--- código já gera/usa (ex.: "prod-1", "prod-1699999999999").
+-- Produtos do catálogo (só produtos reais, cadastrados no admin).
+-- id TEXT para manter compatibilidade com os ids que o código gera.
 create table if not exists public.products (
   id               text primary key,
   name             text not null,
@@ -879,8 +879,8 @@ grant execute on function public.reverse_order_transaction(text, text, text)
   to service_role;
 
 -- ----------------------------------------------------------------------------
--- 6. Seed de cupons divulgados na loja + OPCIONAL (comentado) — descomente e ajuste se quiser um produto
---    de exemplo e/ou promover o primeiro admin por aqui.
+-- 6. Seed de cupons divulgados na loja + OPCIONAL (comentado) — promover o
+--    primeiro admin por aqui. Produtos NÃO têm seed: cadastre os reais no admin.
 -- ----------------------------------------------------------------------------
 insert into public.coupons (code, discount_type, value, min_purchase, is_active) values
   ('CAPIBAX', 'percent', 10, 50, true),
@@ -888,10 +888,6 @@ insert into public.coupons (code, discount_type, value, min_purchase, is_active)
   ('VOLTASAULAS', 'percent', 15, 150, true),
   ('CAPI5', 'percent', 5, 20, true)
 on conflict (code) do nothing;
---
--- insert into public.products (id, name, description, brand, price, promo_price, rating, stock, category, code, image)
--- values ('prod-1', 'Produto de exemplo', 'Descrição de exemplo', 'Marca', 49.90, 39.90, 5.0, 10, 'Material Escolar', 'EX-001', '')
--- on conflict (id) do nothing;
 --
 -- Promover o primeiro admin (troque pelo UUID real do usuário criado em
 -- Authentication > Users no painel do Supabase):

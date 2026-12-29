@@ -2,7 +2,6 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
-import { INITIAL_PRODUCTS } from "./types.js";
 import type { Product, Order } from "./types.js";
 
 // Initialize Supabase Client if credentials exist
@@ -13,7 +12,7 @@ export const supabase = supabaseUrl && supabaseKey ? createClient(supabaseUrl, s
 if (supabase) {
   console.log("Supabase Client backend inicializado com sucesso.");
 } else {
-  console.log("SUPABASE_URL ou SUPABASE_KEY ausentes. Usando fallback de arquivos locais.");
+  console.log("SUPABASE_URL ou SUPABASE_KEY ausentes. Produtos: lista vazia (sem seed/local).");
 }
 
 // Data Mappings between Frontend types and Supabase Schema
@@ -179,40 +178,12 @@ export function mapCustomerFromDb(c: any): any {
 }
 
 // Local storage fallback files
-const PRODUCTS_FILE = path.join(process.cwd(), "products.json");
 const ORDERS_FILE = path.join(process.cwd(), "orders.json");
 const CUSTOMERS_FILE = path.join(process.cwd(), "customers.json");
 const ADMINS_FILE = path.join(process.cwd(), "admins.json");
 
 export function hashPassword(password: string): string {
   return crypto.createHash("sha256").update(password).digest("hex");
-}
-
-// ------------------------------------------
-// LOCAL PRODUCTS FILE MANAGERS
-// ------------------------------------------
-function readLocalProducts(): Product[] {
-  try {
-    if (fs.existsSync(PRODUCTS_FILE)) {
-      const data = fs.readFileSync(PRODUCTS_FILE, "utf-8").trim();
-      // Arquivos legados "ENC:" (falsa criptografia removida) são descartados.
-      if (data.startsWith("ENC:")) return INITIAL_PRODUCTS;
-      const parsed = JSON.parse(data);
-      return Array.isArray(parsed) ? parsed : INITIAL_PRODUCTS;
-    }
-  } catch (error) {
-    console.error("Local DB: Erro ao ler produtos do arquivo:", error);
-  }
-  return INITIAL_PRODUCTS;
-}
-
-function writeLocalProducts(products: Product[]) {
-  try {
-    const raw = JSON.stringify(products, null, 2);
-    fs.writeFileSync(PRODUCTS_FILE, raw, "utf-8");
-  } catch (error) {
-    console.error("Local DB: Erro ao salvar produtos no arquivo:", error);
-  }
 }
 
 // ------------------------------------------
@@ -299,9 +270,6 @@ function writeLocalAdmins(admins: any[]) {
 }
 
 // Initialize fallback files
-if (!fs.existsSync(PRODUCTS_FILE)) {
-  writeLocalProducts(INITIAL_PRODUCTS);
-}
 if (!fs.existsSync(CUSTOMERS_FILE)) {
   writeLocalCustomers(readLocalCustomers());
 }
@@ -313,77 +281,40 @@ if (!fs.existsSync(ADMINS_FILE)) {
 // UNIFIED DB EXPORTS
 // ==========================================
 
+/**
+ * Produtos vêm SOMENTE do Supabase (tabela `products`).
+ * Sem banco configurado ou com a tabela vazia, a lista é vazia e honesta:
+ * nada de seed fictício nem arquivo local fingindo catálogo.
+ */
 export async function getProducts(): Promise<Product[]> {
-  if (supabase) {
-    try {
-      const { data, error } = await supabase.from("products").select("*");
-      if (error) throw error;
-      if (data && data.length > 0) {
-        return data.map(mapProductFromDb);
-      }
-    } catch (err) {
-      console.error("Supabase Error (getProducts):", err);
-    }
-  }
-  return readLocalProducts();
+  if (!supabase) return [];
+  const { data, error } = await supabase.from("products").select("*");
+  if (error) throw error;
+  return (data || []).map(mapProductFromDb);
 }
 
 export async function addProduct(prod: Product): Promise<Product> {
-  if (supabase) {
-    try {
-      const { data, error } = await supabase.from("products").insert([mapProductToDb(prod)]).select();
-      if (error) throw error;
-      if (data && data[0]) {
-        return mapProductFromDb(data[0]);
-      }
-    } catch (err) {
-      console.error("Supabase Error (addProduct):", err);
-    }
-  }
-  const products = readLocalProducts();
-  products.unshift(prod);
-  writeLocalProducts(products);
-  return prod;
+  if (!supabase) throw new Error("Supabase não configurado: produto não salvo.");
+  const { data, error } = await supabase.from("products").insert([mapProductToDb(prod)]).select();
+  if (error) throw error;
+  if (!data || !data[0]) throw new Error("Produto não salvo no servidor.");
+  return mapProductFromDb(data[0]);
 }
 
 export async function updateProduct(id: string, updatedFields: Partial<Product>): Promise<Product> {
-  if (supabase) {
-    try {
-      const dbFields = mapProductToDbPartial(updatedFields);
-      const { data, error } = await supabase.from("products").update(dbFields).eq("id", id).select();
-      if (error) throw error;
-      if (data && data[0]) {
-        return mapProductFromDb(data[0]);
-      }
-    } catch (err) {
-      console.error("Supabase Error (updateProduct):", err);
-    }
-  }
-  const products = readLocalProducts();
-  const index = products.findIndex(p => p.id === id);
-  if (index !== -1) {
-    products[index] = { ...products[index], ...updatedFields };
-    writeLocalProducts(products);
-    return products[index];
-  }
-  throw new Error("Produto não encontrado.");
+  if (!supabase) throw new Error("Supabase não configurado: produto não salvo.");
+  const dbFields = mapProductToDbPartial(updatedFields);
+  const { data, error } = await supabase.from("products").update(dbFields).eq("id", id).select();
+  if (error) throw error;
+  if (!data || !data[0]) throw new Error("Produto não encontrado.");
+  return mapProductFromDb(data[0]);
 }
 
 export async function deleteProduct(id: string): Promise<boolean> {
-  if (supabase) {
-    try {
-      const { error } = await supabase.from("products").delete().eq("id", id);
-      if (error) throw error;
-      return true;
-    } catch (err) {
-      console.error("Supabase Error (deleteProduct):", err);
-    }
-  }
-  const products = readLocalProducts();
-  const filtered = products.filter(p => p.id !== id);
-  if (filtered.length === products.length) return false;
-  writeLocalProducts(filtered);
-  return true;
+  if (!supabase) throw new Error("Supabase não configurado: produto não removido.");
+  const { data, error } = await supabase.from("products").delete().eq("id", id).select();
+  if (error) throw error;
+  return Boolean(data && data.length > 0);
 }
 
 export async function getOrders(): Promise<Order[]> {

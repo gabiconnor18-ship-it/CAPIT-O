@@ -268,7 +268,7 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
       </section>
 
       {/* 4. Ofertas do Dia (Lightning Deals) */}
-      {selectedCategory === "Todos" && !searchTerm && (
+      {selectedCategory === "Todos" && !searchTerm && dealsOfTheDay.length > 0 && (
         <section className="bg-amber-400/10 dark:bg-amber-400/5 p-4 rounded-2xl border border-amber-300/40 dark:border-amber-400/10 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-amber-300/20 dark:border-amber-400/10 pb-2">
             <div className="flex items-center gap-2">
@@ -390,16 +390,27 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
         </div>
 
         {filteredProducts.length === 0 ? (
-          <div className="text-center py-16 bg-white dark:bg-gray-800 rounded-2xl border border-slate-100 dark:border-gray-700">
-            <span className="text-3xl">🦫</span>
-            <h4 className="text-sm font-semibold text-gray-800 dark:text-white mt-2">Nenhum produto cadastrado nesta categoria.</h4>
-            <p className="text-xs text-gray-500 mt-1">Experimente buscar por marcas ou outras categorias!</p>
-            <button 
-              onClick={() => onSelectCategory("Todos")}
-              className="mt-4 bg-[#1565C0] hover:bg-[#1565C0]/90 text-white px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shadow-xs transition-all"
-            >
-              Ver Catálogo Completo
-            </button>
+          <div className="text-center py-16 px-6 bg-white dark:bg-gray-800 rounded-2xl border border-slate-100 dark:border-gray-700">
+            <span className="text-4xl">🦫</span>
+            {products.length === 0 ? (
+              <>
+                <h4 className="text-base font-black text-gray-800 dark:text-white mt-3">Nenhum produto cadastrado ainda — volte em breve</h4>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1.5 max-w-sm mx-auto">
+                  Estamos preparando o catálogo com os produtos reais da loja. Assim que forem cadastrados, eles aparecem aqui para você comprar.
+                </p>
+              </>
+            ) : (
+              <>
+                <h4 className="text-sm font-semibold text-gray-800 dark:text-white mt-2">Nenhum produto encontrado nesta categoria ou busca.</h4>
+                <p className="text-xs text-gray-500 mt-1">Experimente buscar por marcas ou outras categorias!</p>
+                <button
+                  onClick={() => onSelectCategory("Todos")}
+                  className="mt-4 bg-[#1565C0] hover:bg-[#1565C0]/90 text-white px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shadow-xs transition-all"
+                >
+                  Ver Catálogo Completo
+                </button>
+              </>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">

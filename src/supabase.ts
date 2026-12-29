@@ -334,7 +334,8 @@ async function safeFetchJson(url: string, options?: RequestInit): Promise<any> {
 export async function clientGetProducts(): Promise<Product[]> {
   try {
     const data = await safeFetchJson("/api/products");
-    if (Array.isArray(data) && data.length > 0) {
+    if (Array.isArray(data)) {
+      // Lista vazia é resposta válida: catálogo ainda sem produtos reais.
       return data;
     }
   } catch (error) {
@@ -345,7 +346,7 @@ export async function clientGetProducts(): Promise<Product[]> {
     try {
       const { data, error } = await supabase.from("products").select("*");
       if (error) throw error;
-      if (data && data.length > 0) {
+      if (data) {
         return data.map(mapProductFromDb);
       }
     } catch (sbError) {

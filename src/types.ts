@@ -145,6 +145,13 @@ export interface GiftListItem {
 }
 
 export const CATEGORIES = [
+  "Alimentício",
+  "Descartáveis",
+  "Embalagens",
+  "Limpeza",
+  "Papelaria",
+  "Festa",
+  "Diversos",
   "Material Escolar",
   "Cadernos",
   "Mochilas",

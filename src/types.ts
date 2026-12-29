@@ -114,6 +114,30 @@ export interface User {
   photo: string;
 }
 
+/**
+ * Faixa de frete do cabeçalho, configurável pela administração
+ * (Configurações da loja). Desligada por padrão: o cliente só vê a faixa
+ * se o admin ligar. Os valores vêm do servidor (frete real do checkout);
+ * o admin edita só os textos. `text` null = não exibir.
+ */
+export interface ShippingBannerSettings {
+  enabled: boolean;
+  pickupText: string;
+  localDeliveryText: string;
+  carrierText: string;
+  shipping: { pickup: number; localDelivery: number; carrier: number };
+  text: string | null;
+}
+
+export const DEFAULT_SHIPPING_BANNER: ShippingBannerSettings = {
+  enabled: false,
+  pickupText: "Retirada sem custo de frete",
+  localDeliveryText: "Entrega local",
+  carrierText: "Transportadora",
+  shipping: { pickup: 0, localDelivery: 10, carrier: 19.9 },
+  text: null,
+};
+
 export interface Notification {
   id: string;
   title: string;

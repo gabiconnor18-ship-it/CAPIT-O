@@ -21,6 +21,7 @@ function AppContent() {
     user, 
     addNotification,
     isLogged,
+    shippingBanner,
     authConfigured,
     loginCustomer,
     registerCustomer,
@@ -210,9 +211,15 @@ function AppContent() {
                   </div>
                   <div className="text-xs text-gray-600 dark:text-gray-300 space-y-1.5">
                     <p className="font-bold text-gray-900 dark:text-white">Compra e entrega</p>
-                    <p>Retirada sem custo de frete</p>
-                    <p>Entrega local: R$ 10,00</p>
-                    <p>Transportadora: R$ 19,90</p>
+                    {shippingBanner.enabled ? (
+                      <>
+                        <p>{shippingBanner.pickupText}</p>
+                        <p>{shippingBanner.localDeliveryText}: {shippingBanner.shipping.localDelivery.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p>
+                        <p>{shippingBanner.carrierText}: {shippingBanner.shipping.carrier.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p>
+                      </>
+                    ) : (
+                      <p>Opções de retirada e entrega exibidas no checkout</p>
+                    )}
                     <p>Prazo confirmado pela loja após o pedido</p>
                   </div>
                   <div className="text-xs text-gray-600 dark:text-gray-300 space-y-2">

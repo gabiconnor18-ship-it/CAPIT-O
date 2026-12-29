@@ -263,6 +263,17 @@ function isValidImageRef(value: string): boolean {
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+// Frete cobrado no checkout (fonte de verdade do servidor). A faixa de
+// frete do cabeçalho, quando a administração liga, reflete estes valores —
+// o admin edita só os textos/rótulos, nunca um valor divergente do cobrado.
+const SHIPPING_BY_DELIVERY: Record<string, number> = {
+  "Retirada na Loja": 0,
+  Retirada: 0,
+  "Entrega Local": 10.0,
+  Transportadora: 19.9,
+};
+
 const nowStamp = () =>
   new Date().toISOString().replace("T", " ").substring(0, 16);
 
@@ -489,6 +500,173 @@ app.get("/api/payments/config", (_req, res) => {
     provider: isMercadoPagoPixConfigured ? "mercado_pago" : null,
     onDeliveryEnabled: true,
   });
+});
+
+// ---------------------------------------------------------------------------
+// CONFIGURAÇÕES DA LOJA — tabela `store_settings` (chave-valor jsonb) com
+// RLS fechada: só este backend (service_role) lê/escreve. Leitura pública
+// expõe somente o que é exibido ao cliente; escrita é adminOnly.
+//
+// Hoje a única configuração é a faixa de frete do cabeçalho
+// ("Retirada sem custo de frete • Entrega local R$ 10,00 • ..."), que o
+// dono mandou REMOVER por padrão: sem tabela, sem linha ou com enabled
+// false, a faixa fica escondida. O admin liga/desliga e edita os textos
+// no painel; os VALORES vêm sempre de SHIPPING_BY_DELIVERY (o frete real
+// do checkout), então a faixa nunca anuncia valor diferente do cobrado.
+// ---------------------------------------------------------------------------
+const SHIPPING_BANNER_KEY = "shipping_banner";
+const SHIPPING_BANNER_TEXT_MAX = 80;
+
+interface ShippingBannerSettings {
+  enabled: boolean;
+  pickupText: string;
+  localDeliveryText: string;
+  carrierText: string;
+}
+
+const DEFAULT_SHIPPING_BANNER: ShippingBannerSettings = {
+  enabled: false,
+  pickupText: "Retirada sem custo de frete",
+  localDeliveryText: "Entrega local",
+  carrierText: "Transportadora",
+};
+
+const fmtBRLServer = (v: number) =>
+  v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+
+function shippingBannerPayload(settings: ShippingBannerSettings) {
+  const shipping = {
+    pickup: SHIPPING_BY_DELIVERY["Retirada na Loja"],
+    localDelivery: SHIPPING_BY_DELIVERY["Entrega Local"],
+    carrier: SHIPPING_BY_DELIVERY["Transportadora"],
+  };
+  return {
+    ...settings,
+    shipping,
+    // Texto pronto da faixa; null = não exibir nada ao cliente.
+    text: settings.enabled
+      ? `${settings.pickupText} • ${settings.localDeliveryText} ${fmtBRLServer(shipping.localDelivery)} • ${settings.carrierText} ${fmtBRLServer(shipping.carrier)}`
+      : null,
+  };
+}
+
+/** Valida/normaliza a configuração vinda do admin ou do banco. */
+function parseShippingBanner(
+  raw: unknown
+): { settings: ShippingBannerSettings } | { error: string } {
+  if (!isRecord(raw)) return { error: "Configuração da faixa inválida." };
+  if (typeof raw.enabled !== "boolean") {
+    return { error: "Informe se a faixa de frete fica ligada ou desligada." };
+  }
+  const texts: Record<string, string> = {};
+  for (const field of ["pickupText", "localDeliveryText", "carrierText"] as const) {
+    const value = cleanString(raw[field], SHIPPING_BANNER_TEXT_MAX);
+    // Sem HTML/controle: é texto puro exibido no cabeçalho.
+    if (!value || /[<>\u0000-\u001f\u007f]/.test(value)) {
+      return {
+        error: `Texto inválido em ${field} (1 a ${SHIPPING_BANNER_TEXT_MAX} caracteres, sem HTML).`,
+      };
+    }
+    texts[field] = value;
+  }
+  return {
+    settings: {
+      enabled: raw.enabled,
+      pickupText: texts.pickupText,
+      localDeliveryText: texts.localDeliveryText,
+      carrierText: texts.carrierText,
+    },
+  };
+}
+
+/** Tabela ainda não criada (STORE_SETTINGS.sql não executado)? */
+function isMissingStoreSettingsTable(error: unknown): boolean {
+  const e = error as { code?: string; message?: string } | null;
+  return Boolean(
+    e &&
+      (e.code === "42P01" ||
+        e.code === "PGRST205" ||
+        /store_settings/.test(String(e.message || "")) &&
+          /(does not exist|not find|schema cache)/i.test(String(e.message || "")))
+  );
+}
+
+/**
+ * Lê a faixa do banco. Sem Supabase, sem tabela ou sem linha =
+ * padrão desligado (faixa escondida), com available indicando se a
+ * tabela respondeu (o admin usa isso para avisar que falta o SQL).
+ */
+async function readShippingBanner(): Promise<{
+  settings: ShippingBannerSettings;
+  available: boolean;
+}> {
+  if (!supabaseAdmin) return { settings: DEFAULT_SHIPPING_BANNER, available: false };
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("store_settings")
+      .select("value")
+      .eq("key", SHIPPING_BANNER_KEY)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return { settings: DEFAULT_SHIPPING_BANNER, available: true };
+    const parsed = parseShippingBanner(data.value);
+    // Valor gravado inválido não quebra a loja: volta ao padrão desligado.
+    if ("error" in parsed) {
+      console.error("store_settings.shipping_banner inválido:", parsed.error);
+      return { settings: DEFAULT_SHIPPING_BANNER, available: true };
+    }
+    return { settings: parsed.settings, available: true };
+  } catch (err) {
+    if (!isMissingStoreSettingsTable(err)) {
+      console.error("Erro ao ler store_settings:", err);
+    }
+    return { settings: DEFAULT_SHIPPING_BANNER, available: false };
+  }
+}
+
+// Público: só o que é exibido (faixa desligada = text null).
+app.get("/api/store-settings", rateLimit(60, "store-settings"), async (_req, res) => {
+  const { settings, available } = await readShippingBanner();
+  return res.json({ shippingBanner: shippingBannerPayload(settings), available });
+});
+
+// Admin: configuração completa para o painel de Configurações da loja.
+app.get("/api/admin/store-settings", ...adminOnly, rateLimit(60, "admin-store-settings"), async (_req, res) => {
+  const { settings, available } = await readShippingBanner();
+  return res.json({ shippingBanner: shippingBannerPayload(settings), available });
+});
+
+app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-settings"), async (req, res) => {
+  const body = isRecord(req.body) ? req.body : {};
+  const parsed = parseShippingBanner(body.shippingBanner ?? body);
+  if ("error" in parsed) return res.status(400).json({ error: parsed.error });
+  try {
+    const { error } = await supabaseAdmin!
+      .from("store_settings")
+      .upsert(
+        {
+          key: SHIPPING_BANNER_KEY,
+          value: parsed.settings,
+          updated_at: new Date().toISOString(),
+          updated_by: req.authUser!.id,
+        },
+        { onConflict: "key" }
+      );
+    if (error) throw error;
+    return res.json({
+      shippingBanner: shippingBannerPayload(parsed.settings),
+      available: true,
+    });
+  } catch (error) {
+    if (isMissingStoreSettingsTable(error)) {
+      return res.status(503).json({
+        error:
+          "Configurações ainda não ativadas no banco: execute STORE_SETTINGS.sql no SQL Editor do Supabase.",
+      });
+    }
+    console.error("Erro ao salvar store_settings:", error);
+    return res.status(500).json({ error: "Erro ao salvar as configurações da loja." });
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -802,14 +980,6 @@ app.get("/api/orders", ...authenticated, async (req, res) => {
     return res.status(500).json({ error: "Erro ao listar pedidos." });
   }
 });
-
-// Frete conhecido no servidor (mesmas regras exibidas no carrinho).
-const SHIPPING_BY_DELIVERY: Record<string, number> = {
-  "Retirada na Loja": 0,
-  Retirada: 0,
-  "Entrega Local": 10.0,
-  Transportadora: 19.9,
-};
 
 app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (req, res) => {
   try {

@@ -10,6 +10,8 @@ import {
   ChatMessage,
   SchoolListItem,
   GiftListItem,
+  ShippingBannerSettings,
+  DEFAULT_SHIPPING_BANNER,
   INITIAL_USER,
   INITIAL_SCHOOL_LIST,
   INITIAL_GIFT_LIST
@@ -41,6 +43,7 @@ import {
   clientUpdateCoupon,
   clientDeleteCoupon,
   clientGetChatHistory,
+  clientGetStoreSettings,
   ChatApiMessage
 } from '../supabase';
 
@@ -58,6 +61,9 @@ interface AppContextType {
   chatAwaitingStore: boolean;
   schoolList: SchoolListItem[];
   giftList: GiftListItem[];
+  /** Faixa de frete do cabeçalho (admin liga/edita; desligada por padrão). */
+  shippingBanner: ShippingBannerSettings;
+  refreshStoreSettings: () => Promise<void>;
   activeTheme: 'light' | 'dark';
   /** true somente se o usuário logado tiver linha na tabela `admins`. */
   isAdmin: boolean;
@@ -196,6 +202,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   
   // Cupons: só admin lista (via API); cliente valida código no servidor.
   const [coupons, setCoupons] = useState<Coupon[]>([]);
+
+  // Faixa de frete: escondida até a administração ligar nas Configurações
+  // da loja. Sem API/tabela/configuração, continua escondida.
+  const [shippingBanner, setShippingBanner] =
+    useState<ShippingBannerSettings>(DEFAULT_SHIPPING_BANNER);
+  const refreshStoreSettings = async () => {
+    try {
+      const data = await clientGetStoreSettings();
+      setShippingBanner(data.shippingBanner);
+    } catch {
+      setShippingBanner(DEFAULT_SHIPPING_BANNER);
+    }
+  };
   
   // Perfil vem da sessão do Supabase Auth; deslogado = visitante.
   const [user, setUser] = useState<User>(INITIAL_USER);
@@ -280,6 +299,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [activeTheme]);
   useEffect(() => { localStorage.setItem('capi_whatsapp_number', whatsappNumber); }, [whatsappNumber]);
   useEffect(() => { localStorage.setItem('capi_whatsapp_message', whatsappMessage); }, [whatsappMessage]);
+
+  // Configurações exibidas ao cliente (faixa de frete).
+  useEffect(() => { void refreshStoreSettings(); }, []);
 
   // Catálogo: só o banco. Vazio = nenhum produto real cadastrado ainda.
   useEffect(() => {
@@ -1106,6 +1128,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       chatAwaitingStore,
       schoolList,
       giftList,
+      shippingBanner,
+      refreshStoreSettings,
       activeTheme,
       isAdmin,
       isLogged,

@@ -25,7 +25,7 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
   onOpenSchoolList,
   onOpenScanner
 }) => {
-  const { cart, activeTheme, toggleTheme, notifications, markNotificationsAsRead } = useApp();
+  const { cart, activeTheme, toggleTheme, notifications, markNotificationsAsRead, shippingBanner } = useApp();
   const [searchTerm, setSearchTerm] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
@@ -246,9 +246,13 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
               <span>💬</span> Atendimento Online
             </button>
           </div>
-          <div className="text-[10px] sm:text-[11px] text-blue-200 font-medium">
-            Retirada sem custo de frete • Entrega local R$ 10,00 • Transportadora R$ 19,90
-          </div>
+          {/* Faixa de frete: só aparece se a administração ligar em
+              Configurações da loja (desligada por padrão). */}
+          {shippingBanner.enabled && shippingBanner.text && (
+            <div className="text-[10px] sm:text-[11px] text-blue-200 font-medium">
+              {shippingBanner.text}
+            </div>
+          )}
         </div>
       </div>
 

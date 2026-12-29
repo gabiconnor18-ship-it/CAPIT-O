@@ -4,6 +4,7 @@ import type { ManualOrderPayload, AdminChatConversation, ChatApiMessage } from '
 import {
   clientAdminChatList, clientAdminChatConversation,
   clientAdminChatReply, clientAdminChatMarkRead,
+  clientAdminGetStoreSettings, clientAdminUpdateStoreSettings,
 } from '../supabase';
 import { Product, Order, CATEGORIES } from '../types';
 import {
@@ -11,7 +12,7 @@ import {
   Package, Boxes, CheckCircle2, Clock, FileText, Pencil, Plus, Trash2, X,
   Search, Download, ShieldCheck, LogOut, AlertTriangle, ArrowUpDown, Menu,
   DollarSign, ShoppingBag, Receipt, PackageCheck, RefreshCw, Eye, MapPin,
-  ChevronRight, Store, Bike, Minus, User, Phone, MessageCircle, Send, ArrowLeft,
+  ChevronRight, Store, Bike, Minus, User, Phone, MessageCircle, Send, ArrowLeft, Settings, Truck,
 } from 'lucide-react';
 
 /**
@@ -23,7 +24,7 @@ import {
  * Usado SOMENTE pelo app de administração — nunca pelo app do cliente.
  */
 
-type ModuleId = 'home' | 'pdv' | 'history' | 'billing' | 'reports' | 'finance' | 'catalog' | 'stock' | 'chat';
+type ModuleId = 'home' | 'pdv' | 'history' | 'billing' | 'reports' | 'finance' | 'catalog' | 'stock' | 'chat' | 'settings';
 type PeriodId = 'today' | '7d' | '30d' | 'month' | 'all';
 
 const PERIODS: { id: PeriodId; label: string }[] = [
@@ -241,6 +242,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
       { id: 'chat', label: 'Atendimento', icon: <MessageCircle className="w-4 h-4" />, badge: chatUnread },
       { id: 'reports', label: 'Relatórios e Gestão', icon: <FileBarChart className="w-4 h-4" /> },
       { id: 'finance', label: 'Financeiro', icon: <Wallet className="w-4 h-4" /> },
+      { id: 'settings', label: 'Configurações da loja', icon: <Settings className="w-4 h-4" /> },
     ]},
     { title: 'Catálogo e Cadastros', items: [
       { id: 'catalog', label: 'Catálogo de produtos', icon: <Package className="w-4 h-4" /> },
@@ -321,6 +323,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
     home: 'Início', pdv: 'PDV - Frente de Caixa', history: 'Histórico de Pedidos',
     billing: 'Faturamento Diário', reports: 'Relatórios e Gestão', finance: 'Financeiro',
     catalog: 'Catálogo de produtos', stock: 'Estoque', chat: 'Atendimento',
+    settings: 'Configurações da loja',
   };
 
   return (
@@ -400,6 +403,9 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
           {module === 'chat' && (
             <ChatModule onUnreadChange={setChatUnread} />
           )}
+          {module === 'settings' && (
+            <SettingsModule />
+          )}
         </main>
       </div>
     </div>
@@ -438,6 +444,11 @@ function HomeModule({ go, pendingCount, lowStockCount }: {
       id: 'history', title: 'Histórico de Pedidos',
       desc: 'Todos os pedidos e o faturamento por período.',
       icon: <History className="w-7 h-7 text-sky-600" />, border: 'border-l-sky-500',
+    },
+    {
+      id: 'settings', title: 'Configurações da loja',
+      desc: 'Faixa de frete do cabeçalho: ligar, desligar e editar os textos.',
+      icon: <Settings className="w-7 h-7 text-slate-600" />, border: 'border-l-slate-500',
     },
     {
       id: 'reports', title: 'Relatórios e Gestão',
@@ -2057,6 +2068,157 @@ function ReportsModule({ orders, soldRows, period }: {
             <Download className="w-4 h-4" /> Baixar CSV de pedidos
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+
+/* ---------------- Configurações da loja: faixa de frete ---------------- */
+
+function SettingsModule() {
+  const { refreshStoreSettings } = useApp();
+  const [loading, setLoading] = useState(true);
+  const [available, setAvailable] = useState(true);
+  const [enabled, setEnabled] = useState(false);
+  const [pickupText, setPickupText] = useState('Retirada sem custo de frete');
+  const [localDeliveryText, setLocalDeliveryText] = useState('Entrega local');
+  const [carrierText, setCarrierText] = useState('Transportadora');
+  const [shipping, setShipping] = useState({ pickup: 0, localDelivery: 10, carrier: 19.9 });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    clientAdminGetStoreSettings()
+      .then(data => {
+        if (cancelled) return;
+        setAvailable(data.available);
+        setEnabled(data.shippingBanner.enabled);
+        setPickupText(data.shippingBanner.pickupText);
+        setLocalDeliveryText(data.shippingBanner.localDeliveryText);
+        setCarrierText(data.shippingBanner.carrierText);
+        setShipping(data.shippingBanner.shipping);
+      })
+      .catch(err => { if (!cancelled) setError(err?.message || 'Não foi possível carregar as configurações.'); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, []);
+
+  const preview = `${pickupText.trim() || 'Retirada sem custo de frete'} • ${localDeliveryText.trim() || 'Entrega local'} ${fmtBRL(shipping.localDelivery)} • ${carrierText.trim() || 'Transportadora'} ${fmtBRL(shipping.carrier)}`;
+
+  const save = async () => {
+    setError(''); setSuccess('');
+    if (!pickupText.trim() || !localDeliveryText.trim() || !carrierText.trim()) {
+      setError('Preencha os três textos da faixa (retirada, entrega local e transportadora).');
+      return;
+    }
+    setSaving(true);
+    try {
+      const data = await clientAdminUpdateStoreSettings({
+        enabled,
+        pickupText: pickupText.trim(),
+        localDeliveryText: localDeliveryText.trim(),
+        carrierText: carrierText.trim(),
+      });
+      setAvailable(data.available);
+      setEnabled(data.shippingBanner.enabled);
+      setShipping(data.shippingBanner.shipping);
+      await refreshStoreSettings();
+      setSuccess(enabled
+        ? 'Faixa de frete ligada: ela já aparece no cabeçalho da loja.'
+        : 'Faixa de frete desligada: ela não aparece para o cliente.');
+    } catch (err: any) {
+      setError(err?.message || 'Não foi possível salvar. Tente novamente.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading) {
+    return <div className={cardClass}><p className="text-sm text-gray-500">Carregando configurações…</p></div>;
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className={cardClass}>
+        <h3 className="text-sm font-extrabold text-gray-900 flex items-center gap-2">
+          <Truck className="w-4 h-4 text-orange-500" /> Faixa de frete no cabeçalho da loja
+        </h3>
+        <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+          Aquela linha no topo da loja com retirada, entrega local e transportadora.
+          Ela fica <strong>escondida</strong> até você ligar aqui. Os valores exibidos são
+          sempre os do checkout ({fmtBRL(shipping.localDelivery)} e {fmtBRL(shipping.carrier)}) —
+          aqui você edita só os textos, para a faixa nunca anunciar valor diferente do cobrado.
+        </p>
+
+        {!available && (
+          <div className="mt-4 flex gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <p>
+              Configurações ainda não ativadas no banco. Execute o arquivo
+              <strong> STORE_SETTINGS.sql</strong> no SQL Editor do Supabase e volte aqui —
+              até lá, a faixa continua escondida para o cliente.
+            </p>
+          </div>
+        )}
+
+        <label className="mt-5 flex items-center justify-between gap-4 rounded-xl border border-gray-200 p-4 cursor-pointer">
+          <span>
+            <span className="block text-sm font-extrabold text-gray-900">Mostrar a faixa de frete na loja</span>
+            <span className="block text-xs text-gray-500 mt-0.5">
+              {enabled ? 'Ligada: o cliente vê a faixa no cabeçalho.' : 'Desligada: o cliente não vê a faixa.'}
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={e => setEnabled(e.target.checked)}
+            className="h-6 w-6 shrink-0 accent-orange-500 cursor-pointer"
+            aria-label="Mostrar a faixa de frete na loja"
+          />
+        </label>
+
+        <div className="grid gap-3 sm:grid-cols-3 mt-4">
+          <label className="block">
+            <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Texto da retirada</span>
+            <input value={pickupText} onChange={e => setPickupText(e.target.value)} maxLength={80} className={`${inputClass} mt-1`} />
+          </label>
+          <label className="block">
+            <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Texto da entrega local</span>
+            <input value={localDeliveryText} onChange={e => setLocalDeliveryText(e.target.value)} maxLength={80} className={`${inputClass} mt-1`} />
+            <span className="text-[11px] text-gray-400">Valor do checkout: {fmtBRL(shipping.localDelivery)}</span>
+          </label>
+          <label className="block">
+            <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Texto da transportadora</span>
+            <input value={carrierText} onChange={e => setCarrierText(e.target.value)} maxLength={80} className={`${inputClass} mt-1`} />
+            <span className="text-[11px] text-gray-400">Valor do checkout: {fmtBRL(shipping.carrier)}</span>
+          </label>
+        </div>
+
+        <div className="mt-4">
+          <p className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider mb-1.5">Prévia no cabeçalho</p>
+          {enabled ? (
+            <div className="rounded-xl bg-[#1565C0] px-4 py-2.5 text-right text-[11px] font-medium text-blue-200">{preview}</div>
+          ) : (
+            <div className="rounded-xl border border-dashed border-gray-300 px-4 py-2.5 text-xs text-gray-400">
+              Faixa escondida — nada aparece no cabeçalho da loja.
+            </div>
+          )}
+        </div>
+
+        {error && <p className="mt-4 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-bold text-red-700">{error}</p>}
+        {success && <p className="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-bold text-emerald-700">{success}</p>}
+
+        <button
+          type="button"
+          onClick={save}
+          disabled={saving || !available}
+          className="mt-5 bg-orange-500 hover:bg-orange-400 disabled:opacity-40 text-white font-extrabold px-6 py-3 rounded-xl text-sm cursor-pointer transition-colors"
+        >
+          {saving ? 'Salvando…' : 'Salvar configurações'}
+        </button>
       </div>
     </div>
   );

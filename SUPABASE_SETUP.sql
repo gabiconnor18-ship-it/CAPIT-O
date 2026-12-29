@@ -924,3 +924,23 @@ alter table public.chat_messages enable row level security;
 
 revoke all on table public.chat_messages from public, anon, authenticated;
 grant select, insert, update, delete on table public.chat_messages to service_role;
+
+-- ----------------------------------------------------------------------------
+-- 8. Configurações da loja (mesmo conteúdo de STORE_SETTINGS.sql, para
+--    instalações novas). Chave-valor jsonb com RLS fechada, sem policies:
+--    cliente não acessa direto pelo Supabase; leitura pública só do que é
+--    exibido via GET /api/store-settings e escrita só admin via
+--    /api/admin/store-settings. Sem seed: a faixa de frete do cabeçalho
+--    (chave 'shipping_banner') nasce escondida até o admin ligar no painel.
+-- ----------------------------------------------------------------------------
+create table if not exists public.store_settings (
+  key        text primary key check (char_length(key) between 1 and 80),
+  value      jsonb not null,
+  updated_at timestamptz not null default now(),
+  updated_by uuid
+);
+
+alter table public.store_settings enable row level security;
+
+revoke all on table public.store_settings from public, anon, authenticated;
+grant select, insert, update, delete on table public.store_settings to service_role;

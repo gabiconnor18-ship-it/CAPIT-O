@@ -1,6 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import type { Session, User as AuthUser } from "@supabase/supabase-js";
-import type { Coupon, Product, Order, User } from "./types";
+import type { Coupon, Product, Order, User, ShippingBannerSettings } from "./types";
+import { DEFAULT_SHIPPING_BANNER } from "./types";
 
 // ----------------------------------------------------
 // CLIENTE SUPABASE (front-end)
@@ -447,6 +448,74 @@ export async function clientGetPaymentConfig(): Promise<{
   return {
     pixEnabled: Boolean(data?.pixEnabled),
     onDeliveryEnabled: data?.onDeliveryEnabled !== false,
+  };
+}
+
+// ----------------------------------------------------
+// CONFIGURAÇÕES DA LOJA (faixa de frete do cabeçalho)
+// Tabela store_settings com RLS fechada: tudo passa pela API do backend.
+// Sem configuração = faixa desligada/escondida (padrão do dono).
+// ----------------------------------------------------
+function normalizeShippingBanner(raw: any): ShippingBannerSettings {
+  const text = (v: unknown, fallback: string) =>
+    typeof v === "string" && v.trim() ? v.trim().slice(0, 80) : fallback;
+  const num = (v: unknown, fallback: number) =>
+    Number.isFinite(Number(v)) ? Number(v) : fallback;
+  const enabled = raw?.enabled === true;
+  return {
+    enabled,
+    pickupText: text(raw?.pickupText, DEFAULT_SHIPPING_BANNER.pickupText),
+    localDeliveryText: text(raw?.localDeliveryText, DEFAULT_SHIPPING_BANNER.localDeliveryText),
+    carrierText: text(raw?.carrierText, DEFAULT_SHIPPING_BANNER.carrierText),
+    shipping: {
+      pickup: num(raw?.shipping?.pickup, DEFAULT_SHIPPING_BANNER.shipping.pickup),
+      localDelivery: num(raw?.shipping?.localDelivery, DEFAULT_SHIPPING_BANNER.shipping.localDelivery),
+      carrier: num(raw?.shipping?.carrier, DEFAULT_SHIPPING_BANNER.shipping.carrier),
+    },
+    // Só exibe com a faixa ligada E texto vindo do servidor.
+    text: enabled && typeof raw?.text === "string" && raw.text.trim() ? raw.text : null,
+  };
+}
+
+/** Público: configuração exibida ao cliente (faixa desligada = text null). */
+export async function clientGetStoreSettings(): Promise<{
+  shippingBanner: ShippingBannerSettings;
+  available: boolean;
+}> {
+  const data = await safeFetchJson("/api/store-settings");
+  return {
+    shippingBanner: normalizeShippingBanner(data?.shippingBanner),
+    available: data?.available !== false,
+  };
+}
+
+/** Admin: configuração completa para o painel de Configurações da loja. */
+export async function clientAdminGetStoreSettings(): Promise<{
+  shippingBanner: ShippingBannerSettings;
+  available: boolean;
+}> {
+  const data = await safeFetchJson("/api/admin/store-settings");
+  return {
+    shippingBanner: normalizeShippingBanner(data?.shippingBanner),
+    available: data?.available !== false,
+  };
+}
+
+/** Admin: liga/desliga a faixa e edita os textos (valores são do servidor). */
+export async function clientAdminUpdateStoreSettings(settings: {
+  enabled: boolean;
+  pickupText: string;
+  localDeliveryText: string;
+  carrierText: string;
+}): Promise<{ shippingBanner: ShippingBannerSettings; available: boolean }> {
+  const data = await safeFetchJson("/api/admin/store-settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ shippingBanner: settings }),
+  });
+  return {
+    shippingBanner: normalizeShippingBanner(data?.shippingBanner),
+    available: data?.available !== false,
   };
 }
 

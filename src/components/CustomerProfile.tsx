@@ -2,13 +2,22 @@ import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Order } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
-import { User, MapPin, History, Gift, Award, Settings, CheckCircle2, Truck, ChevronRight, X, Clock, HelpCircle, Save, FileText } from 'lucide-react';
+import { User, MapPin, History, Gift, Award, Settings, CheckCircle2, Truck, ChevronRight, X, Clock, HelpCircle, Save, FileText, Plus, Pencil, Trash2, Star } from 'lucide-react';
+import { DeliveryAddress } from '../types';
+import { AddressForm, formatAddress } from './AddressForm';
 
-export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'settings' }> = ({ initialTab = 'history' }) => {
-  const { user, orders, updateUserProfile, logoutCustomer, whatsappNumber, whatsappMessage } = useApp();
-  
-  // Tab control do cliente: 'history' | 'loyalty' | 'settings' (administração é app separado em /admin)
-  const [activeTab, setActiveTab] = useState<'history' | 'loyalty' | 'settings'>(initialTab);
+export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'addresses' | 'settings' }> = ({ initialTab = 'history' }) => {
+  const { user, orders, updateUserProfile, logoutCustomer, whatsappNumber, whatsappMessage, isLogged, addAddress, updateAddress, deleteAddress, setDefaultAddress } = useApp();
+
+  // Tab control do cliente (administração é app separado em /admin)
+  const [activeTab, setActiveTab] = useState<'history' | 'loyalty' | 'addresses' | 'settings'>(initialTab);
+
+  // Endereços de entrega
+  const [addressFormOpen, setAddressFormOpen] = useState(false);
+  const [editingAddress, setEditingAddress] = useState<DeliveryAddress | null>(null);
+  const [addressBusyId, setAddressBusyId] = useState<string | null>(null);
+  const [addressError, setAddressError] = useState('');
+  const [addressSuccess, setAddressSuccess] = useState('');
   
   // Tracking modal target
   const [trackingOrder, setTrackingOrder] = useState<Order | null>(null);
@@ -17,7 +26,6 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 's
   const [name, setName] = useState(user.name);
   const [email, setEmail] = useState(user.email);
   const [phone, setPhone] = useState(user.phone);
-  const [address, setAddress] = useState(user.addresses[0]?.street || "");
   const [savedSuccess, setSavedSuccess] = useState(false);
 
   // Sync settings inputs when user changes (e.g. login/logout)
@@ -25,15 +33,46 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 's
     setName(user.name);
     setEmail(user.email);
     setPhone(user.phone);
-    setAddress(user.addresses[0]?.street || "");
-  }, [user]);
+  }, [user.name, user.email, user.phone]);
 
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
-    updateUserProfile(name, email, phone, address);
+    updateUserProfile(name, email, phone, "");
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 2500);
+  };
+
+  const flashAddressSuccess = (msg: string) => {
+    setAddressSuccess(msg);
+    setTimeout(() => setAddressSuccess(''), 3000);
+  };
+
+  const handleDeleteAddress = async (addr: DeliveryAddress) => {
+    if (!window.confirm(`Excluir o endereço "${addr.nickname || addr.street}, ${addr.number}"?`)) return;
+    setAddressError('');
+    setAddressBusyId(addr.id);
+    try {
+      await deleteAddress(addr.id);
+      flashAddressSuccess('✓ Endereço excluído.');
+    } catch (err: any) {
+      setAddressError(err?.message || 'Não foi possível excluir o endereço.');
+    } finally {
+      setAddressBusyId(null);
+    }
+  };
+
+  const handleSetDefault = async (addr: DeliveryAddress) => {
+    setAddressError('');
+    setAddressBusyId(addr.id);
+    try {
+      await setDefaultAddress(addr.id);
+      flashAddressSuccess('✓ Endereço principal definido.');
+    } catch (err: any) {
+      setAddressError(err?.message || 'Não foi possível definir o endereço principal.');
+    } finally {
+      setAddressBusyId(null);
+    }
   };
 
   return (
@@ -54,7 +93,9 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 's
           <p className="text-xs text-blue-100 font-medium">{user.email}</p>
           <div className="flex flex-wrap gap-x-4 gap-y-1.5 mt-3 text-[10px] text-blue-100 justify-center sm:justify-start items-center">
             <span className="flex items-center gap-1">📱 {user.phone}</span>
-            <span className="flex items-center gap-1">📍 {user.addresses[0]?.city || "São Paulo"} - SP</span>
+            <span className="flex items-center gap-1">📍 {(user.addresses.find(a => a.isDefault) || user.addresses[0])
+              ? `${(user.addresses.find(a => a.isDefault) || user.addresses[0]).city} - ${(user.addresses.find(a => a.isDefault) || user.addresses[0]).state}`
+              : "Sem endereço cadastrado"}</span>
             <button
               onClick={logoutCustomer}
               className="text-[#FBC02D] hover:text-amber-300 font-bold cursor-pointer transition-colors flex items-center gap-0.5 ml-2 border border-[#FBC02D]/35 rounded px-1.5 py-0.2"
@@ -82,6 +123,7 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 's
       <div className="flex flex-wrap border-b border-slate-100 dark:border-gray-800 pb-1 gap-1">
         {[
           { id: 'history', label: 'Histórico de Pedidos', icon: <History className="w-4 h-4" /> },
+          { id: 'addresses', label: 'Endereços de entrega', icon: <MapPin className="w-4 h-4" /> },
           { id: 'loyalty', label: 'Clube de Vantagens', icon: <Award className="w-4 h-4" /> },
           { id: 'settings', label: 'Editar Perfil', icon: <Settings className="w-4 h-4" /> },
         ].map(tab => (
@@ -95,7 +137,7 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 's
             }`}
           >
             {tab.icon}
-            <span className="hidden sm:inline">{tab.label}</span>
+            <span>{tab.label}</span>
           </button>
         ))}
       </div>
@@ -166,6 +208,129 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 's
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB: ENDEREÇOS DE ENTREGA */}
+        {activeTab === 'addresses' && (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-[10px] font-bold uppercase text-gray-400 tracking-wider">Endereços de entrega</h3>
+              {!addressFormOpen && (
+                <button
+                  onClick={() => { setEditingAddress(null); setAddressError(''); setAddressFormOpen(true); }}
+                  className="bg-[#1565C0] hover:bg-[#1565C0]/90 text-white font-semibold px-4 py-2.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition-all active:scale-95"
+                >
+                  <Plus className="w-4 h-4" />
+                  Adicionar endereço
+                </button>
+              )}
+            </div>
+
+            {addressSuccess && (
+              <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-bold bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/40 rounded-xl p-2.5">{addressSuccess}</p>
+            )}
+            {addressError && (
+              <p className="text-[11px] text-red-600 dark:text-red-400 font-bold bg-red-50 dark:bg-red-950/20 border border-red-100 dark:border-red-900/40 rounded-xl p-2.5">{addressError}</p>
+            )}
+
+            {addressFormOpen && (
+              <div className="bg-white dark:bg-gray-800 p-4 sm:p-5 rounded-3xl border border-[#1565C0]/30 dark:border-gray-700 space-y-3">
+                <h4 className="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-1.5">
+                  <MapPin className="w-4 h-4 text-[#1565C0]" />
+                  {editingAddress ? 'Editar endereço de entrega' : 'Cadastrar endereço de entrega'}
+                </h4>
+                {!isLogged && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-400 font-semibold bg-amber-50 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/40 rounded-xl p-2.5">
+                    Entre na sua conta para salvar o endereço.
+                  </p>
+                )}
+                <AddressForm
+                  key={editingAddress?.id || 'new'}
+                  initial={editingAddress}
+                  forceDefault={user.addresses.length === 0}
+                  onCancel={() => { setAddressFormOpen(false); setEditingAddress(null); }}
+                  onSubmit={async (data) => {
+                    if (editingAddress) {
+                      await updateAddress(editingAddress.id, data);
+                      flashAddressSuccess('✓ Endereço atualizado e salvo.');
+                    } else {
+                      await addAddress(data);
+                      flashAddressSuccess('✓ Endereço cadastrado e salvo.');
+                    }
+                    setAddressFormOpen(false);
+                    setEditingAddress(null);
+                  }}
+                />
+              </div>
+            )}
+
+            {user.addresses.length === 0 && !addressFormOpen ? (
+              <div className="text-center py-10 bg-white dark:bg-gray-800 rounded-3xl border border-slate-100 dark:border-gray-700 space-y-3 px-4">
+                <span className="text-3xl block">📍</span>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Você ainda não cadastrou nenhum endereço de entrega.
+                </p>
+                <button
+                  onClick={() => { setEditingAddress(null); setAddressFormOpen(true); }}
+                  className="bg-[#1565C0] hover:bg-[#1565C0]/90 text-white font-semibold px-4 py-2.5 rounded-xl text-xs inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95"
+                >
+                  <Plus className="w-4 h-4" />
+                  Cadastrar endereço de entrega
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {user.addresses.map(addr => (
+                  <div
+                    key={addr.id}
+                    className={`bg-white dark:bg-gray-800 p-4 rounded-2xl border shadow-2xs space-y-2.5 text-xs ${
+                      addr.isDefault ? 'border-[#1565C0]/50' : 'border-slate-100 dark:border-gray-700'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="font-bold text-gray-900 dark:text-white flex flex-wrap items-center gap-2">
+                          <MapPin className="w-4 h-4 text-[#1565C0] shrink-0" />
+                          {addr.nickname || 'Endereço de entrega'}
+                          {addr.isDefault && (
+                            <span className="bg-[#1565C0] text-white text-[8px] px-1.5 py-0.5 rounded font-bold uppercase">Principal</span>
+                          )}
+                        </p>
+                        <p className="text-gray-600 dark:text-gray-300 mt-1 leading-relaxed">{formatAddress(addr)}</p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {!addr.isDefault && (
+                        <button
+                          onClick={() => handleSetDefault(addr)}
+                          disabled={addressBusyId === addr.id}
+                          className="bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/20 text-amber-700 dark:text-amber-400 font-semibold px-3 py-2 rounded-xl text-[11px] flex items-center gap-1 cursor-pointer transition-all active:scale-95 disabled:opacity-50"
+                        >
+                          <Star className="w-3.5 h-3.5" />
+                          Tornar principal
+                        </button>
+                      )}
+                      <button
+                        onClick={() => { setEditingAddress(addr); setAddressError(''); setAddressFormOpen(true); }}
+                        className="bg-[#1565C0]/5 hover:bg-[#1565C0]/10 text-[#1565C0] dark:text-blue-400 font-semibold px-3 py-2 rounded-xl text-[11px] flex items-center gap-1 cursor-pointer transition-all active:scale-95"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        Editar
+                      </button>
+                      <button
+                        onClick={() => handleDeleteAddress(addr)}
+                        disabled={addressBusyId === addr.id}
+                        className="bg-red-50 hover:bg-red-100 dark:bg-red-950/20 text-red-600 dark:text-red-400 font-semibold px-3 py-2 rounded-xl text-[11px] flex items-center gap-1 cursor-pointer transition-all active:scale-95 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Excluir
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>
@@ -248,16 +413,16 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 's
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest block">Endereço Principal (Rua, Número)</label>
-                <input
-                  type="text"
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  className="w-full bg-gray-50 dark:bg-gray-900 border border-slate-100 dark:border-gray-700 px-3 py-2 rounded-xl text-xs text-gray-955 dark:text-white outline-none"
-                />
-              </div>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('addresses')}
+              className="w-full bg-[#1565C0]/5 hover:bg-[#1565C0]/10 dark:bg-[#1565C0]/10 text-[#1565C0] dark:text-blue-400 border border-[#1565C0]/15 font-semibold px-4 py-3 rounded-xl text-xs flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-95"
+            >
+              <MapPin className="w-4 h-4" />
+              Endereços de entrega ({user.addresses.length} cadastrado{user.addresses.length === 1 ? '' : 's'}) — adicionar ou editar
+            </button>
 
             <div className="border-t border-gray-100 dark:border-gray-700 pt-4 flex items-center justify-between">
               <button

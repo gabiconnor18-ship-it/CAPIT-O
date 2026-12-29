@@ -41,6 +41,8 @@ export interface Order {
     city: string;
     state: string;
     zipCode: string;
+    nickname?: string;
+    complement?: string;
     /** Pedido manual do PDV: dados do cliente guardados no address jsonb. */
     neighborhood?: string;
     customerName?: string;
@@ -87,6 +89,20 @@ export interface Coupon {
   redemptionCount?: number;
 }
 
+/** Endereço de entrega cadastrado pelo cliente (customers.addresses jsonb). */
+export interface DeliveryAddress {
+  id: string;
+  nickname?: string;
+  street: string;
+  number: string;
+  complement?: string;
+  neighborhood?: string;
+  city: string;
+  state: string;
+  zipCode: string;
+  isDefault: boolean;
+}
+
 export interface User {
   id?: string;
   name: string;
@@ -94,15 +110,7 @@ export interface User {
   phone: string;
   cashback: number;
   loyaltyPoints: number;
-  addresses: {
-    id: string;
-    street: string;
-    number: string;
-    city: string;
-    state: string;
-    zipCode: string;
-    isDefault: boolean;
-  }[];
+  addresses: DeliveryAddress[];
   photo: string;
 }
 

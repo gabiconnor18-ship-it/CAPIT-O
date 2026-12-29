@@ -831,21 +831,38 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
         code: "PIX_UNAVAILABLE",
       });
     }
-    if (!isRecord(addressRaw)) {
+    const isPickup =
+      deliveryOption === "Retirada na Loja" || deliveryOption === "Retirada";
+    if (!isPickup && !isRecord(addressRaw)) {
       return res.status(400).json({ error: "Endereço de entrega inválido." });
     }
+    const addrIn = isRecord(addressRaw) ? addressRaw : {};
     const address = {
-      street: cleanString(addressRaw.street, 200),
+      street: cleanString(addrIn.street, 200),
       number:
-        typeof addressRaw.number === "string" || typeof addressRaw.number === "number"
-          ? String(addressRaw.number).slice(0, 30)
+        typeof addrIn.number === "string" || typeof addrIn.number === "number"
+          ? String(addrIn.number).trim().slice(0, 30)
           : "",
-      city: cleanString(addressRaw.city, 100),
-      state: cleanString(addressRaw.state, 30),
-      zipCode: cleanString(addressRaw.zipCode ?? addressRaw.zip_code, 20),
+      complement: cleanString(addrIn.complement, 100) || undefined,
+      neighborhood: cleanString(addrIn.neighborhood, 100) || undefined,
+      nickname: cleanString(addrIn.nickname, 40) || undefined,
+      city: cleanString(addrIn.city, 100),
+      state: cleanString(addrIn.state, 30),
+      zipCode: cleanString(addrIn.zipCode ?? addrIn.zip_code, 20),
     };
-    if (!address.street || !address.city || !address.state || !address.zipCode) {
-      return res.status(400).json({ error: "Endereço de entrega incompleto." });
+    if (isPickup && !address.street) {
+      // Retirada na loja não exige endereço cadastrado.
+      address.street = "Retirada na Loja";
+      address.city = address.city || "";
+      address.state = address.state || "";
+      address.zipCode = address.zipCode || "";
+    } else if (
+      !address.street || !address.number || !address.city ||
+      !address.state || !address.zipCode
+    ) {
+      return res.status(400).json({
+        error: "Endereço de entrega incompleto. Cadastre um endereço completo para entrega.",
+      });
     }
 
     const quantityByProduct = new Map<string, number>();
@@ -1613,9 +1630,49 @@ app.put("/api/auth/profile/:id", ...authenticated, async (req, res) => {
   }
   if (body.addresses !== undefined) {
     if (!Array.isArray(body.addresses) || body.addresses.length > 10) {
-      return res.status(400).json({ error: "Endereços inválidos." });
+      return res.status(400).json({ error: "Endereços inválidos (máximo de 10)." });
     }
-    fields.addresses = body.addresses;
+    // Saneia cada endereço: só campos conhecidos, textos limitados,
+    // exatamente um principal quando há endereços.
+    const sanitized: Record<string, unknown>[] = [];
+    for (const raw of body.addresses) {
+      if (!isRecord(raw)) {
+        return res.status(400).json({ error: "Endereço inválido." });
+      }
+      const street = cleanString(raw.street, 200);
+      const city = cleanString(raw.city, 100);
+      const state = cleanString(raw.state, 2);
+      const zipDigits = typeof raw.zipCode === "string"
+        ? raw.zipCode.replace(/\D/g, "")
+        : "";
+      const number =
+        typeof raw.number === "string" || typeof raw.number === "number"
+          ? String(raw.number).trim().slice(0, 30)
+          : "";
+      if (!street || !number || !city || !state || zipDigits.length !== 8) {
+        return res.status(400).json({
+          error: "Endereço incompleto: rua, número, cidade, UF e CEP válido são obrigatórios.",
+        });
+      }
+      sanitized.push({
+        id: cleanString(raw.id, 80) || `addr-${Date.now()}-${sanitized.length}`,
+        nickname: cleanString(raw.nickname, 40) || undefined,
+        street,
+        number,
+        complement: cleanString(raw.complement, 100) || undefined,
+        neighborhood: cleanString(raw.neighborhood, 100) || undefined,
+        city,
+        state: state.toUpperCase(),
+        zipCode: `${zipDigits.slice(0, 5)}-${zipDigits.slice(5)}`,
+        isDefault: raw.isDefault === true,
+      });
+    }
+    if (sanitized.length > 0) {
+      const defaultIdx = sanitized.findIndex(a => a.isDefault === true);
+      const keep = defaultIdx >= 0 ? defaultIdx : 0;
+      sanitized.forEach((a, i) => { a.isDefault = i === keep; });
+    }
+    fields.addresses = sanitized;
   }
   if (body.photo !== undefined) {
     if (typeof body.photo !== "string" || !isValidImageRef(body.photo)) {

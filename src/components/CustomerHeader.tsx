@@ -79,7 +79,7 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
                 Capitão <span className="text-[#FBC02D]">Embalagens</span>
               </h1>
               <p className="text-[8px] text-blue-100 font-medium tracking-wider uppercase -mt-0.5">
-                Premium Stationery
+                Artigos de Papelaria e Embalagens Premium
               </p>
             </div>
           </div>

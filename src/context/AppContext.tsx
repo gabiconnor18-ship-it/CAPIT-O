@@ -5,6 +5,7 @@ import {
   Order,
   Coupon,
   User,
+  DeliveryAddress,
   Notification,
   ChatMessage,
   SchoolListItem,
@@ -109,6 +110,13 @@ interface AppContextType {
   toggleGiftListReservation: (id: string) => void;
   addGiftItem: (name: string, description: string) => void;
   updateUserProfile: (name: string, email: string, phone: string, addressText: string) => void;
+
+  // Endereços de entrega (persistidos em customers.addresses via perfil).
+  // Lançam erro se não salvar no servidor — nada de sucesso fingido.
+  addAddress: (data: Omit<DeliveryAddress, 'id'>) => Promise<DeliveryAddress>;
+  updateAddress: (id: string, data: Omit<DeliveryAddress, 'id'>) => Promise<DeliveryAddress>;
+  deleteAddress: (id: string) => Promise<void>;
+  setDefaultAddress: (id: string) => Promise<void>;
   
   // WhatsApp Settings
   whatsappNumber: string;
@@ -373,9 +381,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addressId: string,
     appliedCoupon: string | null
   ): Promise<Order> => {
+    const isPickup = deliveryOption === "Retirada na Loja" || deliveryOption === "Retirada";
     const selectedAddress =
-      user.addresses.find(addr => addr.id === addressId) || user.addresses[0];
-    if (!selectedAddress) {
+      user.addresses.find(addr => addr.id === addressId) ||
+      user.addresses.find(addr => addr.isDefault) ||
+      user.addresses[0];
+    if (!selectedAddress && !isPickup) {
       throw new Error("Cadastre um endereço de entrega antes de finalizar o pedido.");
     }
     if (cart.length === 0) throw new Error("Seu carrinho está vazio.");
@@ -387,13 +398,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })),
       paymentMethod,
       deliveryOption,
-      address: {
-        street: selectedAddress.street,
-        number: selectedAddress.number,
-        city: selectedAddress.city,
-        state: selectedAddress.state,
-        zipCode: selectedAddress.zipCode,
-      },
+      address: selectedAddress
+        ? {
+            street: selectedAddress.street,
+            number: selectedAddress.number,
+            complement: selectedAddress.complement,
+            neighborhood: selectedAddress.neighborhood,
+            nickname: selectedAddress.nickname,
+            city: selectedAddress.city,
+            state: selectedAddress.state,
+            zipCode: selectedAddress.zipCode,
+          }
+        : {
+            // Retirada na loja não exige endereço cadastrado.
+            street: "Retirada na Loja",
+            number: "",
+            city: "",
+            state: "",
+            zipCode: "",
+          },
       couponCode: appliedCoupon,
       useCashback: true,
     });
@@ -770,7 +793,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateUserProfile = (name: string, email: string, phone: string, addressText: string) => {
-    const updatedAddresses = user.addresses.map((addr, i) => i === 0 ? { ...addr, street: addressText } : addr);
+    // Endereços têm cadastro próprio (addAddress etc.); addressText legado
+    // só atualiza a rua do primeiro endereço se vier preenchido.
+    const updatedAddresses = addressText.trim()
+      ? user.addresses.map((addr, i) => i === 0 ? { ...addr, street: addressText.trim() } : addr)
+      : user.addresses;
     const updatedUser = {
       ...user,
       name,
@@ -795,6 +822,79 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } else {
       addNotification("Perfil Atualizado! 👤", "Seus dados cadastrais foram salvos com sucesso.");
     }
+  };
+
+  // ---- Endereços de entrega ----
+  // Fonte de verdade: customers.addresses (jsonb) via clientUpdateCustomerProfile.
+  // Só atualiza a tela depois que o servidor confirma; erro sobe para a UI.
+  const MAX_ADDRESSES = 10;
+
+  const normalizeAddresses = (list: DeliveryAddress[]): DeliveryAddress[] => {
+    if (list.length === 0) return [];
+    const defaultIdx = list.findIndex(a => a.isDefault);
+    const keep = defaultIdx >= 0 ? defaultIdx : 0;
+    return list.map((a, i) => ({ ...a, isDefault: i === keep }));
+  };
+
+  const persistAddresses = async (next: DeliveryAddress[]): Promise<DeliveryAddress[]> => {
+    if (!isLogged || !user.id) {
+      throw new Error("Entre na sua conta para cadastrar um endereço de entrega.");
+    }
+    const normalized = normalizeAddresses(next);
+    const savedUser = await clientUpdateCustomerProfile(
+      user.id, user.name, user.email, user.phone, normalized
+    );
+    const savedAddresses = Array.isArray(savedUser.addresses) ? savedUser.addresses : normalized;
+    setUser({ ...savedUser, addresses: savedAddresses });
+    return savedAddresses;
+  };
+
+  const addAddress = async (data: Omit<DeliveryAddress, 'id'>): Promise<DeliveryAddress> => {
+    if (user.addresses.length >= MAX_ADDRESSES) {
+      throw new Error(`Você já tem ${MAX_ADDRESSES} endereços cadastrados. Exclua um para adicionar outro.`);
+    }
+    const newAddress: DeliveryAddress = {
+      ...data,
+      id: `addr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      isDefault: data.isDefault || user.addresses.length === 0,
+    };
+    const next = newAddress.isDefault
+      ? [...user.addresses.map(a => ({ ...a, isDefault: false })), newAddress]
+      : [...user.addresses, newAddress];
+    const saved = await persistAddresses(next);
+    addNotification("Endereço cadastrado! 📍", "Seu endereço de entrega foi salvo na sua conta.");
+    return saved.find(a => a.id === newAddress.id) || newAddress;
+  };
+
+  const updateAddress = async (
+    id: string,
+    data: Omit<DeliveryAddress, 'id'>
+  ): Promise<DeliveryAddress> => {
+    if (!user.addresses.some(a => a.id === id)) {
+      throw new Error("Endereço não encontrado. Atualize a página e tente novamente.");
+    }
+    const next = user.addresses.map(a =>
+      a.id === id
+        ? { ...data, id }
+        : data.isDefault
+          ? { ...a, isDefault: false }
+          : a
+    );
+    const saved = await persistAddresses(next);
+    addNotification("Endereço atualizado! 📍", "As alterações foram salvas na sua conta.");
+    return saved.find(a => a.id === id) || { ...data, id };
+  };
+
+  const deleteAddress = async (id: string): Promise<void> => {
+    const next = user.addresses.filter(a => a.id !== id);
+    await persistAddresses(next);
+    addNotification("Endereço excluído 🗑️", "O endereço foi removido da sua conta.");
+  };
+
+  const setDefaultAddress = async (id: string): Promise<void> => {
+    const next = user.addresses.map(a => ({ ...a, isDefault: a.id === id }));
+    await persistAddresses(next);
+    addNotification("Endereço principal definido ⭐", "Este será o endereço usado nas suas entregas.");
   };
 
   const loginCustomer = async (email: string, password: string): Promise<{ isAdmin: boolean }> => {
@@ -905,6 +1005,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       toggleGiftListReservation,
       addGiftItem,
       updateUserProfile,
+      addAddress,
+      updateAddress,
+      deleteAddress,
+      setDefaultAddress,
       
       whatsappNumber,
       whatsappMessage,

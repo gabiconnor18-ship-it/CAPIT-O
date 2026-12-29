@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { Coupon } from '../types';
 import { clientGetPaymentConfig } from '../supabase';
+import { AddressForm, formatAddress } from './AddressForm';
 
 interface CustomerCartProps {
   onBackToShopping: () => void;
@@ -25,14 +26,19 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
     placeOrder,
     refreshOrders,
     validateCoupon,
-    clearCart
+    clearCart,
+    isLogged,
+    addAddress
   } = useApp();
 
   // Navigation state inside cart: 'cart' | 'checkout' | 'success'
   const [cartStep, setCartStep] = useState<'cart' | 'checkout' | 'success'>('cart');
   
   // Checkout choices
-  const [selectedAddressId, setSelectedAddressId] = useState(user.addresses[0]?.id || "");
+  const [selectedAddressId, setSelectedAddressId] = useState(
+    user.addresses.find(a => a.isDefault)?.id || user.addresses[0]?.id || ""
+  );
+  const [showAddressForm, setShowAddressForm] = useState(false);
   const [deliveryOption, setDeliveryOption] = useState<string>("Retirada na Loja");
   const [paymentMethod, setPaymentMethod] = useState<string>("OnDelivery");
   const [pixEnabled, setPixEnabled] = useState<boolean>(false);
@@ -63,6 +69,24 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
   const [pixTimer, setPixTimer] = useState(600); // 10 mins in seconds
   const [pixStatus, setPixStatus] = useState<'pending' | 'success'>('pending');
   const [copiedPix, setCopiedPix] = useState(false);
+
+  const isPickup = deliveryOption === "Retirada na Loja";
+  const needsAddress = !isPickup && user.addresses.length === 0;
+  const selectedAddressValid = user.addresses.some(a => a.id === selectedAddressId);
+
+  // Endereços podem carregar depois do login: mantém uma seleção válida,
+  // preferindo o endereço principal.
+  useEffect(() => {
+    if (user.addresses.length === 0) {
+      if (selectedAddressId) setSelectedAddressId("");
+      return;
+    }
+    if (!user.addresses.some(a => a.id === selectedAddressId)) {
+      setSelectedAddressId(
+        user.addresses.find(a => a.isDefault)?.id || user.addresses[0].id
+      );
+    }
+  }, [user.addresses, selectedAddressId]);
 
   // PIX só é oferecido se o Mercado Pago estiver configurado no servidor.
   useEffect(() => {
@@ -180,6 +204,11 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
 
   const handleFinalizeOrder = async () => {
     setOrderError("");
+    if (!isPickup && !selectedAddressValid) {
+      setOrderError("Cadastre e selecione um endereço de entrega para finalizar, ou escolha Retirada na Loja.");
+      setShowAddressForm(true);
+      return;
+    }
     setPlacingOrder(true);
     try {
       const order = await placeOrder(
@@ -472,22 +501,40 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                   Endereço de Entrega
                 </h3>
                 
+                {isPickup && (
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-900/60 border border-gray-100 dark:border-gray-700 rounded-xl p-2.5">
+                    Retirada na Loja selecionada — endereço de entrega não é obrigatório. Se escolher entrega, cadastre um endereço abaixo.
+                  </p>
+                )}
+
+                {needsAddress && !showAddressForm && (
+                  <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 rounded-xl p-3 space-y-2.5">
+                    <p className="text-xs font-bold text-amber-800 dark:text-amber-400">
+                      ⚠️ Você ainda não tem endereço de entrega cadastrado.
+                    </p>
+                    <p className="text-[11px] text-amber-700 dark:text-amber-500 leading-relaxed">
+                      Para receber em casa, cadastre um endereço. Ou volte para Retirada na Loja, que não precisa de endereço.
+                    </p>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 gap-2.5">
                   {user.addresses.map(addr => (
-                    <div 
+                    <div
                       key={addr.id}
                       onClick={() => setSelectedAddressId(addr.id)}
-                      className={`p-3 rounded-xl border cursor-pointer transition-all text-left flex justify-between items-center ${
-                        selectedAddressId === addr.id 
-                          ? 'border-[#1565C0] bg-[#1565C0]/5 dark:bg-[#1565C0]/10' 
+                      className={`p-3 rounded-xl border cursor-pointer transition-all text-left flex justify-between items-center gap-3 ${
+                        selectedAddressId === addr.id
+                          ? 'border-[#1565C0] bg-[#1565C0]/5 dark:bg-[#1565C0]/10'
                           : 'border-gray-200 dark:border-gray-700 hover:border-gray-300'
                       }`}
                     >
-                      <div className="text-xs">
+                      <div className="text-xs min-w-0">
                         <p className="font-semibold text-gray-800 dark:text-white">
-                          {addr.street}, {addr.number} {addr.isDefault && <span className="bg-[#1565C0] text-white text-[8px] px-1.5 py-0.2 rounded font-bold uppercase ml-1">Padrão</span>}
+                          {addr.nickname ? `${addr.nickname} — ` : ''}{addr.street}, {addr.number}
+                          {addr.isDefault && <span className="bg-[#1565C0] text-white text-[8px] px-1.5 py-0.5 rounded font-bold uppercase ml-1.5">Principal</span>}
                         </p>
-                        <p className="text-gray-500 dark:text-gray-400 mt-0.5">{addr.city} - {addr.state} | CEP: {addr.zipCode}</p>
+                        <p className="text-gray-500 dark:text-gray-400 mt-0.5 leading-relaxed">{formatAddress(addr)}</p>
                       </div>
                       <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${selectedAddressId === addr.id ? 'border-[#1565C0]' : 'border-gray-300'}`}>
                         {selectedAddressId === addr.id && <div className="w-2.5 h-2.5 bg-[#1565C0] rounded-full" />}
@@ -495,6 +542,39 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                     </div>
                   ))}
                 </div>
+
+                {!showAddressForm ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddressForm(true)}
+                    className="w-full border-2 border-dashed border-[#1565C0]/40 hover:border-[#1565C0] hover:bg-[#1565C0]/5 text-[#1565C0] dark:text-blue-400 font-bold px-4 py-3 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-all active:scale-95"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Cadastrar endereço de entrega
+                  </button>
+                ) : (
+                  <div className="border border-[#1565C0]/30 dark:border-gray-700 rounded-2xl p-3.5 sm:p-4 space-y-3 bg-gray-50/60 dark:bg-gray-900/40">
+                    <h4 className="text-xs font-bold text-gray-900 dark:text-white uppercase tracking-tight">
+                      Novo endereço de entrega
+                    </h4>
+                    {!isLogged && (
+                      <p className="text-[11px] text-amber-700 dark:text-amber-400 font-semibold bg-amber-50 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/40 rounded-xl p-2.5">
+                        Entre na sua conta para salvar o endereço e finalizar o pedido.
+                      </p>
+                    )}
+                    <AddressForm
+                      forceDefault={user.addresses.length === 0}
+                      submitLabel="Salvar e usar este endereço"
+                      onCancel={() => setShowAddressForm(false)}
+                      onSubmit={async (data) => {
+                        const saved = await addAddress(data);
+                        setSelectedAddressId(saved.id);
+                        setShowAddressForm(false);
+                        setOrderError("");
+                      }}
+                    />
+                  </div>
+                )}
               </div>
 
               {/* 2. Delivery Options */}
@@ -636,13 +716,22 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                     {orderError}
                   </p>
                 )}
+                {!isPickup && !selectedAddressValid && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-400 font-bold bg-amber-50 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/40 rounded-xl p-2.5">
+                    Cadastre um endereço de entrega acima para finalizar — ou escolha Retirada na Loja.
+                  </p>
+                )}
                 <button
                   onClick={handleFinalizeOrder}
                   disabled={placingOrder}
                   className="w-full bg-[#1565C0] hover:bg-[#1565C0]/90 disabled:opacity-50 text-white font-semibold py-3 rounded-xl text-xs sm:text-sm text-center shadow-xs cursor-pointer transition-all flex items-center justify-center gap-2 active:scale-95"
                 >
                   <ShieldCheck className="w-5 h-5 text-[#FBC02D]" />
-                  <span>{placingOrder ? "Registrando pedido..." : "Confirmar e Finalizar Pedido"}</span>
+                  <span>{placingOrder
+                    ? "Registrando pedido..."
+                    : (!isPickup && !selectedAddressValid
+                      ? "Cadastrar endereço para finalizar"
+                      : "Confirmar e Finalizar Pedido")}</span>
                 </button>
                 <p className="text-[9px] text-gray-400 text-center">
                   Total final confirmado pelo servidor ao registrar o pedido.

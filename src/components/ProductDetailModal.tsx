@@ -121,16 +121,14 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 {[...Array(5)].map((_, i) => (
                   <Star 
                     key={i} 
-                    className={`w-4 h-4 ${i < Math.floor(product.rating) ? 'fill-[#FBC02D]' : 'text-gray-300 dark:text-gray-700'}`} 
+                    className={`w-4 h-4 ${product.reviews.length > 0 && i < Math.floor(product.rating) ? 'fill-[#FBC02D]' : 'text-gray-300 dark:text-gray-700'}`} 
                   />
                 ))}
               </div>
-              <span className="text-xs font-semibold text-gray-800 dark:text-gray-200">
-                {product.rating.toFixed(1)}
-              </span>
-              <span className="text-[11px] text-gray-500 dark:text-gray-400">
-                ({product.reviews.length} avaliações)
-              </span>
+              {product.reviews.length > 0 ? (<>
+                <span className="text-xs font-semibold text-gray-800 dark:text-gray-200">{product.rating.toFixed(1)}</span>
+                <span className="text-[11px] text-gray-500 dark:text-gray-400">({product.reviews.length} {product.reviews.length===1?'avaliação':'avaliações'})</span>
+              </>) : <span className="text-[11px] text-gray-500 dark:text-gray-400">Ainda sem avaliações</span>}
             </div>
           </div>
 
@@ -164,9 +162,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   R$ {product.price.toFixed(2)}
                 </span>
               )}
-              <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-1">
-                Parcelamento em até <strong>6x de R$ {(activePrice / 6).toFixed(2)}</strong> sem juros!
-              </p>
+              <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-1">Pagamento e frete são exibidos no checkout antes de finalizar.</p>
             </div>
 
             {/* Stock tracker */}
@@ -236,11 +232,11 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           <div className="grid grid-cols-2 gap-2 text-[10px] text-gray-500 dark:text-gray-400">
             <div className="flex items-center gap-1.5 p-2 bg-gray-50 dark:bg-gray-800 rounded-lg">
               <Truck className="w-3.5 h-3.5 text-[#1565C0]" />
-              <span>Retirada Grátis na loja física</span>
+              <span>Retirada sem custo de frete</span>
             </div>
             <div className="flex items-center gap-1.5 p-2 bg-gray-50 dark:bg-gray-800 rounded-lg">
               <ShieldCheck className="w-3.5 h-3.5 text-[#1565C0]" />
-              <span>Garantia de Devolução 7 Dias</span>
+              <span>Prazo confirmado após o pedido</span>
             </div>
           </div>
 

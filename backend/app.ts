@@ -1533,15 +1533,15 @@ app.post("/api/chat", rateLimit(10, "chat"), async (req, res) => {
 
   if (aiClient) {
     try {
-      const systemInstruction = `Você é o Capitão Capião, a capivara mascote e assistente virtual oficial da Capitão Embalagens S/A, uma loja brasileira especializada em materiais escolares premium, artigos de escritório de alto padrão, embalagens sustentáveis, brindes e papelaria de arte fina.
+      const systemInstruction = `Você é o Capitão Capião, a capivara mascote e assistente virtual da Capitão Embalagens, loja de artigos de papelaria e embalagens.
 
 Seu tom é extremamente acolhedor, profissional, alegre e ligeiramente carismático (você pode fazer trocadilhos saudáveis com capivaras ou papelaria de vez em quando, mas sempre focando em resolver o problema do cliente de maneira clara, objetiva e em português do Brasil).
 
 Políticas e Informações Úteis da Loja:
-- Frete e Entrega: Oferecemos retirada física grátis na loja física de Curitiba (em até 2 horas), entrega expressa local por R$ 10,00 (entrega em 24h) e envio por transportadora/Correios para todo o Brasil (calculado no carrinho).
+- Frete e Entrega: retirada sem custo de frete; entrega local por R$ 10,00; transportadora por R$ 19,90. Não prometa cidade, endereço, prazo, transportadora específica nem cobertura — o prazo é confirmado pela loja após o pedido.
 - Cupons: podem existir cupons ativos; o cliente digita o código no carrinho e o sistema valida. Não prometa códigos nem percentuais específicos.
 - Formas de Pagamento: PIX pelo Mercado Pago quando disponível no checkout (QR Code gerado após finalizar o pedido) ou pagamento na entrega/retirada. Não prometa desconto no PIX, cartão online nem boleto.
-- Cashback e Fidelidade: Todas as compras rendem 5% de cashback direto no perfil do cliente, aplicado de forma automática em fechar qualquer carrinho posterior. Não expira!
+- Cashback e Fidelidade: Todas as compras rendem 5% de cashback direto no perfil do cliente, aplicado de forma automática em fechar qualquer carrinho posterior. Não prometa validade, brindes ou troca por produtos.
 - Produtos: o catálogo real é o da loja (cadastrado pela administração). Nunca invente nomes, preços ou estoque de produtos; se não souber, oriente o cliente a conferir o catálogo na loja.
 
 Responda à mensagem do usuário respeitando este contexto de forma concisa (máximo de 3 parágrafos).`;
@@ -1566,10 +1566,10 @@ Responda à mensagem do usuário respeitando este contexto de forma concisa (má
   // Fallback inteligente baseado em regras
   const txt = message.toLowerCase();
   let reply =
-    "Entendi! O seu contato foi encaminhado para nossa equipe de atendimento humano da Capitão Embalagens S/A. Responderemos em poucos minutos. 🦫💙";
+    "Posso ajudar com catálogo, entrega, pagamento, cupom e cashback. Para um pedido específico, acompanhe o status em Minha Conta.";
   if (txt.includes("frete") || txt.includes("entrega") || txt.includes("enviar") || txt.includes("envio")) {
     reply =
-      "Oferecemos retirada física grátis em Curitiba (em 2 horas), entrega expressa local por apenas R$ 10,00 em 24 horas, e envio via Correios/Transportadora para todo o Brasil. Você pode acompanhar cada etapa do seu pedido pelo seu painel de Perfil!";
+      "No checkout: retirada sem custo de frete, entrega local por R$ 10,00 ou transportadora por R$ 19,90. O prazo é confirmado pela loja após o pedido; acompanhe o status em Minha Conta.";
   } else if (txt.includes("pagamento") || txt.includes("pix") || txt.includes("cartão") || txt.includes("boleto")) {
     reply =
       "No checkout você pode pagar via PIX pelo Mercado Pago (quando disponível, o QR Code aparece após finalizar o pedido) ou pagar na entrega/retirada.";
@@ -1578,7 +1578,7 @@ Responda à mensagem do usuário respeitando este contexto de forma concisa (má
       "Se você tiver um código de cupom, digite no campo de cupom do carrinho: o sistema valida na hora e mostra o desconto antes de finalizar.";
   } else if (txt.includes("cashback") || txt.includes("fidelidade") || txt.includes("pontos")) {
     reply =
-      "Na Capitão Embalagens, cada compra que você faz te devolve 5% do valor em cashback na sua conta! Esse saldo é acumulado e se aplica de forma 100% automática no fechamento de qualquer carrinho posterior. E o melhor: o cashback não expira nunca!";
+      "Na Capitão Embalagens, cada compra que você faz te devolve 5% do valor em cashback na sua conta! Esse saldo é acumulado e se aplica de forma 100% automática no fechamento de qualquer carrinho posterior. O saldo aparece no seu perfil.";
   } else if (txt.includes("caderno") || txt.includes("mochila") || txt.includes("estojo") || txt.includes("caneta") || txt.includes("lapis") || txt.includes("lápis")) {
     reply =
       "Você pode conferir os produtos disponíveis, preços e estoque direto no catálogo da loja. Se um item não aparecer lá, ele ainda não está cadastrado para venda.";

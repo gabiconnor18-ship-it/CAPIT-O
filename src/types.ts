@@ -184,15 +184,7 @@ export const INITIAL_USER: User = {
   addresses: []
 };
 
-export const INITIAL_NOTIFICATIONS: Notification[] = [
-  {
-    id: "not-1",
-    title: "Seja bem-vindo(a) à Capitão Embalagens! 🦫✨",
-    description: "Confira as ofertas da semana e aproveite o cashback de 5% nas suas compras!",
-    timestamp: "2026-07-10 10:00",
-    read: false
-  },
-];
+export const INITIAL_NOTIFICATIONS: Notification[] = [];
 
 export const INITIAL_SCHOOL_LIST: SchoolListItem[] = [];
 

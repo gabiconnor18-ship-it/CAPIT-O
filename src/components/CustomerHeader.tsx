@@ -97,7 +97,7 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
             <button 
               onClick={toggleTheme}
               className="p-2 rounded-xl hover:bg-white/10 transition-all cursor-pointer text-blue-100 hover:text-white"
-              title="Alternar Tema Claro/Escuro"
+              title="Alternar tema claro/escuro" aria-label="Alternar tema claro ou escuro"
               id="capi-theme-toggle"
             >
               {activeTheme === 'light' ? <Moon className="w-5 h-5" /> : <Sun className="w-5 h-5 text-[#FBC02D]" />}
@@ -107,7 +107,7 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
             <div className="relative">
               <button 
                 onClick={handleOpenNotif}
-                className="p-2 rounded-xl hover:bg-white/10 transition-all cursor-pointer relative text-blue-100 hover:text-white"
+                className="p-2.5 min-h-11 min-w-11 rounded-xl hover:bg-white/10 transition-all cursor-pointer relative text-blue-100 hover:text-white" aria-label="Abrir notificações"
               >
                 <Bell className="w-5 h-5" />
                 {unreadNotifs > 0 && (
@@ -151,7 +151,7 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
             <div className="relative flex-1">
               <input
                 type="text"
-                placeholder="Pesquise por nome, código, marca ou categoria..."
+                placeholder="Pesquise por nome, código, marca ou categoria..." aria-label="Buscar produtos" autoComplete="off"
                 value={searchTerm}
                 onChange={handleSearchChange}
                 onFocus={() => { if (searchTerm.length > 0) setShowSuggestions(true); }}
@@ -247,7 +247,7 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
             </button>
           </div>
           <div className="text-[10px] sm:text-[11px] text-blue-200 font-medium">
-            🚚 Frete Grátis nas compras acima de R$ 150
+            Retirada sem custo de frete • Entrega local R$ 10,00 • Transportadora R$ 19,90
           </div>
         </div>
       </div>

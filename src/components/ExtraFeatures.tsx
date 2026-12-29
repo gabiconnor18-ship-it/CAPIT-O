@@ -17,7 +17,8 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
 }) => {
   const { 
     schoolList, 
-    toggleSchoolListItem, 
+    toggleSchoolListItem,
+    addSchoolListItem,
     addAllSchoolListToCart, 
     giftList, 
     toggleGiftListReservation, 
@@ -31,8 +32,8 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
   } = useApp();
 
   // 1. School List States
-  const [selectedSchool, setSelectedSchool] = useState("Colégio Capitão Vestibulares");
-  const [selectedGrade, setSelectedGrade] = useState("7º Ano Ensino Fundamental");
+  const [newSchoolItem, setNewSchoolItem] = useState("");
+  const [newSchoolQty, setNewSchoolQty] = useState(1);
 
   // 2. Gift List States
   const [newGiftName, setNewGiftName] = useState("");
@@ -120,9 +121,9 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
                 {activeView === 'school_list' && "Lista de Materiais Escolares"}
                 {activeView === 'gift_list' && "Lista de Presentes Especial"}
                 {activeView === 'scanner' && "Scanner de Código de Barras"}
-                {activeView === 'chat' && "Atendimento Live Chat Capitão"}
+                {activeView === 'chat' && "Atendimento da Capitão Embalagens"}
               </h3>
-              <p className="text-[10px] text-blue-200">Recursos Extras Integrados</p>
+              <p className="text-[10px] text-blue-200">Ajuda para comprar na loja</p>
             </div>
           </div>
           <button 
@@ -139,70 +140,34 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
           {/* 1. SCHOOL LIST MANAGER */}
           {activeView === 'school_list' && (
             <div className="space-y-4">
-              <div className="space-y-2.5">
-                <div className="space-y-1">
-                  <label className="text-[10px] font-extrabold text-gray-400 uppercase tracking-widest">Selecione o Colégio</label>
-                  <select 
-                    value={selectedSchool} 
-                    onChange={(e) => setSelectedSchool(e.target.value)}
-                    className="w-full bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 p-2.5 rounded-xl text-xs text-gray-850 dark:text-white outline-none"
-                  >
-                    <option>Colégio Capitão Vestibulares</option>
-                    <option>Instituto Educacional Copivara Feliz</option>
-                    <option>Escola Estadual Capivara de Prata</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[10px] font-extrabold text-gray-400 uppercase tracking-widest">Série Escolar</label>
-                  <select 
-                    value={selectedGrade} 
-                    onChange={(e) => setSelectedGrade(e.target.value)}
-                    className="w-full bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 p-2.5 rounded-xl text-xs text-gray-850 dark:text-white outline-none"
-                  >
-                    <option>7º Ano Ensino Fundamental</option>
-                    <option>1º Ano Ensino Médio</option>
-                    <option>Alfabetização Infantil</option>
-                  </select>
-                </div>
+              <div className="bg-blue-50 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/40 rounded-2xl p-3.5 text-xs text-blue-900 dark:text-blue-200 leading-relaxed">
+                Monte sua própria lista. A loja ainda não publica listas oficiais de escolas ou séries; itens só entram no carrinho se houver produto correspondente e em estoque no catálogo.
               </div>
-
-              {/* Items listing */}
+              <form onSubmit={(e) => { e.preventDefault(); if (!newSchoolItem.trim()) return; addSchoolListItem(newSchoolItem.trim(), newSchoolQty); setNewSchoolItem(""); setNewSchoolQty(1); }} className="flex gap-2">
+                <label className="sr-only" htmlFor="school-item-name">Item da lista escolar</label>
+                <input id="school-item-name" value={newSchoolItem} onChange={(e)=>setNewSchoolItem(e.target.value)} placeholder="Ex.: caderno, cola, lápis..." className="flex-1 min-w-0 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 px-3 py-2.5 rounded-xl text-sm text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500/30" />
+                <label className="sr-only" htmlFor="school-item-qty">Quantidade</label>
+                <input id="school-item-qty" type="number" min={1} max={99} value={newSchoolQty} onChange={(e)=>setNewSchoolQty(Math.max(1, Math.min(99, Number(e.target.value)||1)))} className="w-20 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 px-3 py-2.5 rounded-xl text-sm text-gray-900 dark:text-white outline-none" />
+                <button type="submit" className="min-h-11 bg-blue-700 hover:bg-blue-800 text-white font-bold px-4 rounded-xl text-xs cursor-pointer">Adicionar</button>
+              </form>
               <div className="space-y-2.5 bg-gray-50 dark:bg-gray-900/40 p-4 rounded-2xl border border-gray-150 dark:border-gray-850">
-                <div className="flex justify-between items-center mb-1.5">
-                  <h4 className="text-xs font-black text-gray-800 dark:text-white uppercase">Lista Pedagógica ({schoolList.length} itens)</h4>
-                  <span className="text-[9px] font-mono bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-400 px-2 py-0.5 rounded font-black">Homologada</span>
-                </div>
-
+                <h4 className="text-xs font-black text-gray-800 dark:text-white uppercase">Minha lista ({schoolList.length} {schoolList.length===1?'item':'itens'})</h4>
+                {schoolList.length===0 ? <p className="text-xs text-gray-500 dark:text-gray-400 py-4 text-center">Sua lista está vazia. Adicione o primeiro item acima.</p> : (
                 <div className="space-y-2 max-h-48 overflow-y-auto">
                   {schoolList.map(item => (
-                    <div 
-                      key={item.id}
-                      onClick={() => toggleSchoolListItem(item.id)}
-                      className="flex items-center justify-between p-2.5 bg-white dark:bg-gray-800 rounded-xl border border-gray-150 dark:border-gray-750 cursor-pointer text-xs"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        {item.addedToCart ? (
-                          <CheckSquare className="w-4 h-4 text-emerald-600 shrink-0" />
-                        ) : (
-                          <Square className="w-4 h-4 text-gray-400 shrink-0" />
-                        )}
-                        <span className={`font-semibold ${item.addedToCart ? 'line-through text-gray-400' : 'text-gray-800 dark:text-gray-200'}`}>
-                          {item.quantity}x {item.name}
-                        </span>
-                      </div>
-                      <span className="text-[10px] bg-blue-50 text-blue-600 px-2 py-0.2 rounded font-bold shrink-0">{item.category}</span>
-                    </div>
+                    <button type="button" key={item.id} onClick={() => toggleSchoolListItem(item.id)} aria-pressed={item.addedToCart} className="w-full flex items-center justify-between p-2.5 bg-white dark:bg-gray-800 rounded-xl border border-gray-150 dark:border-gray-750 cursor-pointer text-xs text-left">
+                      <span className="flex items-center gap-2.5">
+                        {item.addedToCart ? <CheckSquare className="w-4 h-4 text-emerald-600 shrink-0" /> : <Square className="w-4 h-4 text-gray-400 shrink-0" />}
+                        <span className={`font-semibold ${item.addedToCart ? 'line-through text-gray-400' : 'text-gray-800 dark:text-gray-200'}`}>{item.quantity}x {item.name}</span>
+                      </span>
+                      <span className="text-[10px] bg-blue-50 text-blue-700 px-2 py-0.5 rounded font-bold shrink-0">{item.category}</span>
+                    </button>
                   ))}
-                </div>
-
-                <button
-                  onClick={() => { addAllSchoolListToCart(); onClose(); }}
-                  className="w-full mt-4 bg-blue-700 hover:bg-blue-800 text-white font-extrabold py-3 rounded-xl text-xs flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-all active:scale-95"
-                >
-                  <ShoppingCart className="w-4.5 h-4.5 text-amber-300" />
-                  <span>Importar Todos Disponíveis no Carrinho</span>
+                </div>)}
+                <button onClick={() => { addAllSchoolListToCart(); onClose(); }} disabled={schoolList.length===0} className="w-full min-h-11 mt-2 bg-blue-700 hover:bg-blue-800 disabled:bg-gray-300 disabled:text-gray-600 disabled:cursor-not-allowed text-white font-extrabold py-3 rounded-xl text-xs flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-all active:scale-95">
+                  <ShoppingCart className="w-4.5 h-4.5 text-amber-300" /><span>Adicionar itens disponíveis ao carrinho</span>
                 </button>
+                <p className="text-[10px] text-gray-500 dark:text-gray-400">Itens sem produto correspondente ou sem estoque ficam fora do carrinho.</p>
               </div>
             </div>
           )}
@@ -365,11 +330,12 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
           {/* 4. LIVE SUPPORT CHAT */}
           {activeView === 'chat' && (
             <div className="flex flex-col h-[340px]">
-              {/* WhatsApp Redirection Banner */}
+              {/* WhatsApp só aparece com número configurado pela loja */}
+              {whatsappNumber.replace(/\D/g, '').length >= 12 && (
               <div className="bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/40 p-2.5 rounded-2xl flex items-center justify-between gap-3 text-left shrink-0 mb-3 select-none">
                 <div className="min-w-0">
                   <h4 className="text-[11px] font-bold text-emerald-800 dark:text-emerald-400">Canal de Atendimento Rápido</h4>
-                  <p className="text-[10px] text-emerald-600 dark:text-emerald-500 leading-tight mt-0.5 truncate">Fale direto com a nossa equipe no WhatsApp!</p>
+                  <p className="text-[10px] text-emerald-600 dark:text-emerald-500 leading-tight mt-0.5 truncate">Fale com a loja pelo WhatsApp configurado.</p>
                 </div>
                 <a
                   href={`https://wa.me/${whatsappNumber.replace(/\D/g, '')}?text=${encodeURIComponent(whatsappMessage)}`}
@@ -380,6 +346,7 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
                   Falar no WhatsApp 💬
                 </a>
               </div>
+              )}
 
               <div className="flex-1 overflow-y-auto space-y-2.5 p-1">
                 {chatMessages.map(msg => {
@@ -430,8 +397,8 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
 
         {/* WORKPLACE FOOTER info details */}
         <div className="p-4 border-t border-gray-150 dark:border-gray-800 bg-gray-50 dark:bg-gray-850 shrink-0 text-center flex justify-between items-center text-[10px] text-gray-400">
-          <span>🛡️ Conexão Segura SSL</span>
-          <span>© 2026 Capitão Embalagens S/A</span>
+          <span>Confira os dados antes de finalizar</span>
+          <span>Capitão Embalagens</span>
         </div>
       </motion.div>
     </div>

@@ -316,7 +316,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                 <div className="text-center py-16 bg-white dark:bg-gray-800 rounded-3xl border border-slate-100 dark:border-gray-700 space-y-3">
                   <span className="text-4xl">🛒🦫</span>
                   <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300">Seu carrinho Capitão está vazio.</h3>
-                  <p className="text-xs text-gray-400 max-w-xs mx-auto">Navegue pelas nossas categorias incríveis e adicione os melhores materiais escolares hoje!</p>
+                  <p className="text-xs text-gray-400 max-w-xs mx-auto">Veja os produtos cadastrados e adicione o que você precisa.</p>
                   <button 
                     onClick={onBackToShopping}
                     className="bg-[#1565C0] hover:bg-[#1565C0]/90 text-white font-semibold py-2.5 px-5 rounded-xl text-xs cursor-pointer shadow-xs transition-all"
@@ -467,7 +467,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                       <span>Total Parcial</span>
                       <span>R$ {(subtotal - discountCost - cashbackAvailable > 0 ? subtotal - discountCost - cashbackAvailable : 0).toFixed(2)}</span>
                     </div>
-                    <p className="text-[9px] text-gray-400 font-medium">Frete e opções de parcelamento serão definidos na próxima tela.</p>
+                    <p className="text-[9px] text-gray-400 font-medium">Na próxima tela você escolhe retirada ou entrega e vê o frete antes de finalizar.</p>
                   </div>
 
                   <button
@@ -586,9 +586,9 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   {[
-                    { name: "Retirada na Loja", desc: "Retire em 2 horas", price: 0.00 },
-                    { name: "Entrega Local", desc: "Expressa em 24 horas", price: 10.00 },
-                    { name: "Transportadora", desc: "Correios em 3-5 dias", price: 19.90 }
+                    { name: "Retirada na Loja", desc: "Prazo confirmado pela loja após o pedido", price: 0.00 },
+                    { name: "Entrega Local", desc: "Prazo confirmado pela loja após o pedido", price: 10.00 },
+                    { name: "Transportadora", desc: "Prazo confirmado pela loja após o pedido", price: 19.90 }
                   ].map(opt => (
                     <div
                       key={opt.name}
@@ -658,7 +658,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                     <div className="text-center py-2 space-y-1">
                       <p className="text-xs font-bold text-gray-800 dark:text-gray-200">Pagamento na Entrega / Retirada</p>
                       <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-snug">
-                        Realize o pagamento de forma segura no ato do recebimento ou retirada. Aceitamos dinheiro, PIX ou cartões de débito/crédito na maquininha do entregador ou atendente.
+                        Você paga no recebimento ou na retirada. Combine a forma de pagamento com a loja ao confirmar o pedido; não pague antes sem confirmação.
                       </p>
                     </div>
                   )}
@@ -777,13 +777,21 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                 <span className="font-bold text-gray-900 dark:text-white">{placedOrder.paymentMethod}</span>
               </div>
               <div className="flex justify-between font-mono">
-                <span className="text-gray-400">Código de Rastreamento:</span>
+                <span className="text-gray-400">Código interno do pedido:</span>
                 <span className="font-bold text-[#1565C0] dark:text-blue-400">{placedOrder.trackingCode}</span>
               </div>
               <div className="border-t border-gray-200 dark:border-gray-800 pt-2.5 flex justify-between font-mono font-bold text-sm text-gray-900 dark:text-white">
                 <span>Total do Pedido:</span>
                 <span>R$ {placedOrder.total.toFixed(2)}</span>
               </div>
+            </div>
+
+            <div className="bg-blue-50 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/40 rounded-2xl p-4 text-left text-xs text-blue-950 dark:text-blue-100 space-y-1.5">
+              <h3 className="font-bold">E agora?</h3>
+              <p>1. Guarde o código do pedido acima.</p>
+              <p>2. Acompanhe o status em Minha Conta → Meus pedidos.</p>
+              <p>3. A loja confirma prazo e detalhes de retirada/entrega após registrar o pedido.</p>
+              {placedOrder.paymentMethod !== 'PIX' && <p>4. Pague somente no recebimento ou na retirada, conforme combinado com a loja.</p>}
             </div>
 
             {/* PIX real do Mercado Pago (QR gerado pelo servidor) */}
@@ -837,13 +845,13 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                 onClick={() => setShowPaymentModal(true)}
                 className="bg-amber-500 hover:bg-amber-600 text-white font-semibold py-2.5 px-5 rounded-xl text-xs cursor-pointer shadow-xs flex items-center justify-center gap-1.5 transition-all"
               >
-                🔑 Abrir Modal de Pagamento
+                Ver instruções de pagamento
               </button>
               <button 
                 onClick={onNavigateToProfile}
                 className="bg-[#1565C0] hover:bg-[#1565C0]/90 text-white font-semibold py-2.5 px-5 rounded-xl text-xs cursor-pointer shadow-xs flex items-center justify-center gap-1.5 transition-all"
               >
-                📦 Acompanhar Rastreio do Pedido
+                📦 Ver meus pedidos
               </button>
               <button 
                 onClick={() => { clearCart(); setCartStep('cart'); onBackToShopping(); }}

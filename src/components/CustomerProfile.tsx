@@ -346,7 +346,7 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
                 <Gift className="w-8 h-8 text-[#FBC02D]" />
                 <h4 className="text-xs font-semibold text-gray-800 dark:text-white uppercase tracking-tight">O que é o Capitão Cashback?</h4>
                 <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
-                  Todas as suas compras na Capitão Embalagens rendem <strong>5% de cashback</strong> direto no seu perfil. Esse saldo é acumulado e aplicado de forma 100% automática no fechamento de qualquer carrinho posterior! Não expira.
+                  Compras registradas rendem <strong>5% de cashback</strong> no seu perfil. O saldo disponível é abatido no fechamento de compras futuras, até o valor do pedido.
                 </p>
               </div>
 
@@ -354,7 +354,7 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
                 <Award className="w-8 h-8 text-[#1565C0]" />
                 <h4 className="text-xs font-semibold text-gray-800 dark:text-white uppercase tracking-tight">Como funcionam os Capitão Pontos?</h4>
                 <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
-                  A cada R$ 5,00 gastos na loja, você acumula <strong>1 Capitão Ponto</strong>. Acumulando pontos você sobe de categoria (Bronze, Prata, Gold, Black) para liberar cupons de desconto maiores e brindes físicos especiais!
+                  A cada R$ 5,00 gastos na loja, você acumula <strong>1 Capitão Ponto</strong>. Os pontos ficam registrados no seu perfil. Benefícios adicionais só valem quando a loja anunciar as regras.
                 </p>
               </div>
             </div>
@@ -450,20 +450,20 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
           <div className="bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/40 p-4 rounded-3xl flex flex-col sm:flex-row items-center justify-between gap-4 text-left select-none">
             <div className="space-y-1">
               <h4 className="text-xs font-bold text-emerald-800 dark:text-emerald-400 flex items-center gap-1">
-                <span>📱 Precisa de ajuda ou suporte imediato?</span>
+                <span>📱 Precisa de ajuda?</span>
               </h4>
               <p className="text-[11px] text-emerald-600 dark:text-emerald-500 leading-relaxed">
-                Entre em contato direto com o nosso SAC pelo WhatsApp oficial da Capitão Embalagens. Tire dúvidas de envio, cashback ou compras!
+                Use o atendimento da loja para dúvidas sobre pedido, entrega, cashback ou compras.
               </p>
             </div>
-            <a
+            {whatsappNumber.replace(/\D/g, '').length >= 12 ? (<a
               href={`https://wa.me/${whatsappNumber.replace(/\D/g, '')}?text=${encodeURIComponent(whatsappMessage)}`}
               target="_blank"
               rel="noopener noreferrer"
               className="bg-[#25D366] hover:bg-[#20ba5a] text-white px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 shrink-0 transition-all hover:scale-103 shadow-xs"
             >
               Suporte WhatsApp 💬
-            </a>
+            </a>) : (<span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300">WhatsApp ainda não configurado pela loja</span>)}
           </div>
         )}
 

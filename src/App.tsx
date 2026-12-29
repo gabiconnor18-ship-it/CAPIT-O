@@ -202,6 +202,28 @@ function AppContent() {
                 </div>
               </div>
 
+              <footer className="border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950">
+                <div className="max-w-7xl mx-auto px-4 py-8 grid gap-6 sm:grid-cols-3 text-left">
+                  <div>
+                    <p className="font-black text-gray-900 dark:text-white">Capitão Embalagens</p>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 leading-relaxed">Artigos de papelaria e embalagens. Confira produtos, preços e estoque no catálogo.</p>
+                  </div>
+                  <div className="text-xs text-gray-600 dark:text-gray-300 space-y-1.5">
+                    <p className="font-bold text-gray-900 dark:text-white">Compra e entrega</p>
+                    <p>Retirada sem custo de frete</p>
+                    <p>Entrega local: R$ 10,00</p>
+                    <p>Transportadora: R$ 19,90</p>
+                    <p>Prazo confirmado pela loja após o pedido</p>
+                  </div>
+                  <div className="text-xs text-gray-600 dark:text-gray-300 space-y-2">
+                    <p className="font-bold text-gray-900 dark:text-white">Ajuda</p>
+                    <button onClick={() => setActiveExtra('chat')} className="block min-h-11 font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer">Atendimento online</button>
+                    <button onClick={() => isLogged ? setCustomerScreen('profile') : setShowLoginModal(true)} className="block min-h-11 font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer">Minha conta e meus pedidos</button>
+                    <p>Pagamento: PIX quando disponível no checkout ou na entrega/retirada.</p>
+                  </div>
+                </div>
+              </footer>
+
               {/* Web Desk persistent floating helper tray */}
               <div className="fixed bottom-6 left-6 z-40 hidden md:flex items-center gap-2">
                 <button 
@@ -210,13 +232,6 @@ function AppContent() {
                 >
                   <MessageCircle className="w-4 h-4 animate-bounce" />
                   Atendimento Online Chat
-                </button>
-                <button 
-                  onClick={() => setActiveExtra('gift_list')}
-                  className="bg-white dark:bg-gray-800 dark:text-white hover:bg-gray-50 border border-gray-200 dark:border-gray-700 text-gray-700 px-4 py-3 rounded-xl shadow-lg font-extrabold text-xs flex items-center gap-1.5 cursor-pointer transition-all"
-                >
-                  <Gift className="w-4 h-4" />
-                  Lista de Presentes
                 </button>
               </div>
             </div>
@@ -283,8 +298,8 @@ function AppContent() {
                   </h3>
                   <p className="text-[11px] text-gray-600 dark:text-gray-300 mt-1">
                     {authMode === 'login'
-                      ? "Acesse seu perfil de cliente para gerenciar cashbacks e ver pedidos."
-                      : "Crie sua conta hoje para acumular cashbacks e descontos exclusivos."}
+                      ? "Entre para acompanhar pedidos, endereços e cashback."
+                      : "Crie sua conta para finalizar pedidos e acompanhar entregas."}
                   </p>
                 </div>
               </div>
@@ -428,39 +443,9 @@ function AppContent() {
                 </button>
               </form>
 
-              {authMode !== 'register' && (
-                <>
-                  <div className="relative py-2 select-none">
-                    <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-gray-150 dark:border-gray-800" /></div>
-                    <span className="relative bg-white dark:bg-gray-900 px-3 text-[9px] text-gray-500 dark:text-gray-400 font-extrabold uppercase tracking-wide">Ou acessar com</span>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled
-                      title="Login social em breve"
-                      className="flex items-center justify-center gap-1 py-2 px-1 border border-gray-200 dark:border-gray-700 rounded-2xl text-[10px] font-bold dark:text-white opacity-50 cursor-not-allowed"
-                    >
-                      <span className="text-xs">🌐</span>
-                      <span className="ml-1 text-[9px]">Google (em breve)</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled
-                      title="Login social em breve"
-                      className="flex items-center justify-center gap-1 py-2 px-1 border border-gray-200 dark:border-gray-700 rounded-2xl text-[10px] font-bold dark:text-white opacity-50 cursor-not-allowed"
-                    >
-                      <span className="text-xs">🍎</span>
-                      <span className="ml-1 text-[9px]">Apple (em breve)</span>
-                    </button>
-                  </div>
-                </>
-              )}
-
               <div className="text-[9px] text-gray-500 dark:text-gray-400 pt-2 flex justify-center items-center gap-1 border-t border-gray-100 dark:border-gray-800/80">
                 <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                <span>Navegação criptografada de alta segurança ativa (TLS 1.3).</span>
+                <span>Use uma senha que você não usa em outros sites.</span>
               </div>
             </motion.div>
           </div>
@@ -479,10 +464,10 @@ function AppContent() {
             <div className="flex-1 space-y-1">
               <p className="text-xs font-black flex items-center gap-1 text-amber-300">
                 <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                CONCORDÂNCIA LGPD ASSEGURADA 🛡️
+                Sua privacidade 🛡️
               </p>
               <p className="text-[10px] text-slate-300 leading-snug">
-                Nós da Capitão Embalagens usamos cookies funcionais para personalizar sua experiência de compra, calcular cashbacks acumulados e processar transações de forma segura. Ao continuar, você concorda com nossos termos.
+                Guardamos no seu navegador itens como carrinho, favoritos e tema para a loja funcionar. Dados de conta e pedidos são usados para processar sua compra.
               </p>
             </div>
             <button 

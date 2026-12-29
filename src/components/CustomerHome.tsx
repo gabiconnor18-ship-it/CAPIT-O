@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Product, CATEGORIES } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
-import { Star, Heart, ShoppingCart, MessageCircle, ArrowRight, ShieldCheck, Truck, Percent, Award, Sparkles, Clock } from 'lucide-react';
+import { Star, Heart, ShoppingCart, MessageCircle, ArrowRight, ShieldCheck, Truck, Percent, Award, Sparkles } from 'lucide-react';
 
 interface CustomerHomeProps {
   onSelectProduct: (product: Product) => void;
@@ -23,53 +23,39 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
 }) => {
   const { products, addToCart, favorites, toggleFavorite, whatsappNumber, whatsappMessage } = useApp();
   const [currentBanner, setCurrentBanner] = useState(0);
-  const [timeLeft, setTimeLeft] = useState({ h: 3, m: 45, s: 12 });
 
   const banners = [
     {
       id: 1,
       title: "Volta às Aulas Capitão!",
-      subtitle: "Materiais escolares com até 20% de Desconto + Frete Grátis acima de R$150",
-      cta: "Aproveitar Ofertas",
+      subtitle: "Confira os produtos cadastrados, preços e estoque atualizados pela loja.",
+      cta: "Ver produtos",
       color: "from-blue-600 to-blue-900",
-      accent: "CAPIBAX",
-      badge: "Desconto Especial",
+      accent: "",
+      badge: "Catálogo da loja",
       image: "https://images.unsplash.com/photo-1513542789411-b6a5d4f31634?w=800&auto=format&fit=crop&q=80"
     },
     {
       id: 2,
       title: "Clube Capitão Pontos",
-      subtitle: "Ganhe 5% de cashback em todas as compras e troque por brindes exclusivos!",
+      subtitle: "Compras na loja geram 5% de cashback no seu perfil para usar em compras futuras.",
       cta: "Entrar para o Clube",
       color: "from-yellow-600 to-amber-800",
-      accent: "CASHBACK",
+      accent: "",
       badge: "Fidelidade",
       image: "https://images.unsplash.com/photo-1595515106969-1ce29566ff1c?w=800&auto=format&fit=crop&q=80"
     },
     {
       id: 3,
-      title: "Artigos de Decoração Capivara",
-      subtitle: "Luminárias touch, canecas térmicas e organizadores 360 exclusivíssimos.",
-      cta: "Ver Coleção",
+      title: "Papelaria e Embalagens",
+      subtitle: "Retire sem custo de frete, peça entrega local ou transportadora no checkout.",
+      cta: "Falar com atendimento",
       color: "from-teal-600 to-blue-950",
-      accent: "CAPIREI",
-      badge: "Novidades",
+      accent: "",
+      badge: "Entrega e retirada",
       image: "https://images.unsplash.com/photo-1513364776144-60967b0f800f?w=800&auto=format&fit=crop&q=80"
     }
   ];
-
-  // Daily countdown timer effect
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setTimeLeft(prev => {
-        if (prev.s > 0) return { ...prev, s: prev.s - 1 };
-        if (prev.m > 0) return { ...prev, m: prev.m - 1, s: 59 };
-        if (prev.h > 0) return { h: prev.h - 1, m: 59, s: 59 };
-        return { h: 3, m: 45, s: 12 }; // reset
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
 
   // Banner rotation effect
   useEffect(() => {
@@ -197,8 +183,8 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
         <div className="flex items-center gap-2.5 p-3.5 bg-slate-50 dark:bg-gray-800 rounded-xl border border-slate-100 dark:border-gray-700/80 shadow-2xs">
           <Truck className="w-4 h-4 text-[#1565C0] dark:text-blue-400 shrink-0" />
           <div className="text-left">
-            <h4 className="text-xs font-semibold text-gray-900 dark:text-white leading-tight">Entrega Rápida</h4>
-            <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-none mt-0.5">Retirada ou Envio Local</p>
+            <h4 className="text-xs font-semibold text-gray-900 dark:text-white leading-tight">Retirada ou entrega</h4>
+            <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-none mt-0.5">Frete exibido no checkout</p>
           </div>
         </div>
         <div className="flex items-center gap-2.5 p-3.5 bg-slate-50 dark:bg-gray-800 rounded-xl border border-slate-100 dark:border-gray-700/80 shadow-2xs">
@@ -212,14 +198,14 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
           <ShieldCheck className="w-4 h-4 text-[#1565C0] dark:text-blue-400 shrink-0" />
           <div className="text-left">
             <h4 className="text-xs font-semibold text-gray-900 dark:text-white leading-tight">Compra Segura</h4>
-            <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-none mt-0.5">Criptografia LGPD</p>
+            <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-none mt-0.5">Pedido acompanhado na conta</p>
           </div>
         </div>
         <div className="flex items-center gap-2.5 p-3.5 bg-slate-50 dark:bg-gray-800 rounded-xl border border-slate-100 dark:border-gray-700/80 shadow-2xs">
           <Percent className="w-4 h-4 text-[#1565C0] dark:text-blue-400 shrink-0" />
           <div className="text-left">
-            <h4 className="text-xs font-semibold text-gray-900 dark:text-white leading-tight">Melhores Preços</h4>
-            <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-none mt-0.5">Até 6x Sem Juros</p>
+            <h4 className="text-xs font-semibold text-gray-900 dark:text-white leading-tight">Pagamento claro</h4>
+            <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-none mt-0.5">PIX quando disponível ou na entrega</p>
           </div>
         </div>
       </div>
@@ -250,7 +236,7 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
           >
             🌟 Ver Todos
           </button>
-          {CATEGORIES.map(cat => (
+          {CATEGORIES.filter(cat => products.some(p => p.category === cat)).map(cat => (
             <button
               key={cat}
               onClick={() => onSelectCategory(cat)}
@@ -275,30 +261,14 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
               <span className="p-1.5 bg-amber-400 text-blue-900 rounded-lg text-lg animate-bounce">⚡</span>
               <div>
                 <h3 className="text-base font-black text-gray-900 dark:text-white tracking-tight">
-                  Ofertas Relâmpago do Dia
+                  Produtos em promoção
                 </h3>
                 <p className="text-[10px] text-amber-700 dark:text-amber-400 font-semibold leading-tight">
-                  Estoques limitados com o selo oficial Capitão!
+                  Preço promocional cadastrado pela loja. Confira o estoque no produto.
                 </p>
               </div>
             </div>
             
-            {/* Countdown clock */}
-            <div className="flex items-center gap-1.5 text-xs text-blue-950 dark:text-amber-300 font-black bg-amber-400/30 dark:bg-amber-400/10 px-3 py-1 rounded-lg">
-              <Clock className="w-3.5 h-3.5" />
-              <span>Termina em:</span>
-              <span className="font-mono bg-blue-900 text-white px-1.5 py-0.5 rounded text-[10px]">
-                {String(timeLeft.h).padStart(2, '0')}
-              </span>
-              <span>:</span>
-              <span className="font-mono bg-blue-900 text-white px-1.5 py-0.5 rounded text-[10px]">
-                {String(timeLeft.m).padStart(2, '0')}
-              </span>
-              <span>:</span>
-              <span className="font-mono bg-blue-900 text-white px-1.5 py-0.5 rounded text-[10px]">
-                {String(timeLeft.s).padStart(2, '0')}
-              </span>
-            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -319,7 +289,7 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
                   {/* Favorite Toggle */}
                   <button 
                     onClick={(e) => { e.stopPropagation(); toggleFavorite(product.id); }}
-                    className="absolute top-2.5 right-2.5 p-1.5 bg-white/90 dark:bg-gray-900/90 text-gray-400 hover:text-red-500 rounded-full z-10 transition-colors shadow-xs cursor-pointer"
+                    aria-label={favorites.includes(product.id) ? `Remover ${product.name} dos favoritos` : `Favoritar ${product.name}`} className="absolute top-2 right-2 min-h-11 min-w-11 p-2.5 bg-white/95 dark:bg-gray-900/95 text-gray-600 hover:text-red-500 rounded-full z-10 transition-colors shadow-xs cursor-pointer"
                   >
                     <Heart className={`w-3.5 h-3.5 ${favorites.includes(product.id) ? 'fill-red-500 text-red-500' : ''}`} />
                   </button>
@@ -356,16 +326,16 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
                           R$ {product.price.toFixed(2)}
                         </span>
                       </div>
-                      <p className="text-[9px] text-gray-500 dark:text-gray-400">
-                        ou 3x de R$ {((product.promoPrice || product.price) / 3).toFixed(2)}
-                      </p>
+                      <p className="text-[9px] text-gray-500 dark:text-gray-400">{product.stock > 0 ? `${product.stock} em estoque` : 'Sem estoque no momento'}</p>
                       
                       <button
                         onClick={() => addToCart(product, 1)}
-                        className="w-full mt-2 bg-[#1565C0] hover:bg-[#1565C0]/90 text-white font-semibold py-1.5 rounded-xl text-xs flex items-center justify-center gap-1 cursor-pointer transition-all active:scale-95 shadow-xs"
+                        disabled={product.stock <= 0}
+                        aria-label={product.stock > 0 ? `Adicionar ${product.name} ao carrinho` : `${product.name} sem estoque`}
+                        className="w-full min-h-11 mt-2 bg-[#1565C0] hover:bg-[#1565C0]/90 disabled:bg-gray-300 disabled:text-gray-600 disabled:cursor-not-allowed text-white font-semibold py-2 rounded-xl text-xs flex items-center justify-center gap-1 cursor-pointer transition-all active:scale-95 shadow-xs"
                       >
                         <ShoppingCart className="w-3.5 h-3.5" />
-                        Adicionar
+                        {product.stock > 0 ? 'Adicionar' : 'Sem estoque'}
                       </button>
                     </div>
                   </div>
@@ -428,9 +398,9 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
                         PROMO
                       </span>
                     )}
-                    {product.stock <= 5 && (
+                    {product.stock > 0 && product.stock <= 5 && (
                       <span className="bg-[#FBC02D] text-slate-900 text-[8px] font-bold px-2 py-0.5 rounded-full shadow-xs">
-                        ÚLTIMAS {product.stock}
+                        SÓ {product.stock} EM ESTOQUE
                       </span>
                     )}
                   </div>
@@ -438,7 +408,7 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
                   {/* Heart favorite toggle */}
                   <button 
                     onClick={(e) => { e.stopPropagation(); toggleFavorite(product.id); }}
-                    className="absolute top-2.5 right-2.5 p-1.5 bg-white/90 dark:bg-gray-900/90 text-gray-400 hover:text-red-500 rounded-full z-10 shadow-xs transition-colors cursor-pointer"
+                    aria-label={favorites.includes(product.id) ? `Remover ${product.name} dos favoritos` : `Favoritar ${product.name}`} className="absolute top-2 right-2 min-h-11 min-w-11 p-2.5 bg-white/95 dark:bg-gray-900/95 text-gray-600 hover:text-red-500 rounded-full z-10 shadow-xs transition-colors cursor-pointer"
                   >
                     <Heart className={`w-3.5 h-3.5 ${favorites.includes(product.id) ? 'fill-red-500 text-red-500' : ''}`} />
                   </button>
@@ -457,7 +427,7 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
                     <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/20 to-transparent p-2 flex justify-between items-end">
                       <div className="bg-black/45 backdrop-blur-xs px-1.5 py-0.5 rounded text-[9px] text-[#FBC02D] font-extrabold flex items-center gap-0.5">
                         <Star className="w-2.5 h-2.5 fill-[#FBC02D] text-[#FBC02D]" />
-                        <span>{product.rating.toFixed(1)}</span>
+                        <span>{product.reviews.length ? product.rating.toFixed(1) : "Novo"}</span>
                       </div>
                       <span className="text-[8px] font-mono text-white/80 bg-black/30 px-1 py-0.2 rounded">
                         Cod: {product.code}
@@ -495,18 +465,18 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
                             R$ {product.price.toFixed(2)}
                           </span>
                         )}
-                        <p className="text-[9px] text-gray-400 dark:text-gray-500">
-                          ou 6x de R$ {((product.promoPrice || product.price) / 6).toFixed(2)} sem juros
-                        </p>
+                        <p className="text-[9px] text-gray-500 dark:text-gray-400">{product.stock > 0 ? `${product.stock} em estoque` : 'Sem estoque no momento'}</p>
                       </div>
 
                       {/* Add to Cart button */}
                       <button
                         onClick={() => addToCart(product, 1)}
-                        className="w-full bg-[#1565C0] hover:bg-[#1565C0]/90 text-white font-semibold py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-xs hover:shadow-md"
+                        disabled={product.stock <= 0}
+                        aria-label={product.stock > 0 ? `Adicionar ${product.name} ao carrinho` : `${product.name} sem estoque`}
+                        className="w-full min-h-11 bg-[#1565C0] hover:bg-[#1565C0]/90 disabled:bg-gray-300 disabled:text-gray-600 disabled:cursor-not-allowed text-white font-semibold py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-xs hover:shadow-md"
                       >
                         <ShoppingCart className="w-3.5 h-3.5" />
-                        Adicionar
+                        {product.stock > 0 ? 'Adicionar' : 'Sem estoque'}
                       </button>
                     </div>
                   </div>
@@ -521,13 +491,13 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
       <section className="bg-[#1565C0] text-white rounded-2xl p-5 shadow-xs border border-blue-600/50 flex flex-col md:flex-row justify-between items-center gap-4 text-left">
         <div className="space-y-1.5 max-w-md">
           <span className="bg-[#FBC02D] text-slate-900 text-[9px] font-bold tracking-widest px-2.5 py-1 rounded-full uppercase">
-            Recurso Exclusivo
+            Monte sua lista
           </span>
           <h3 className="text-base sm:text-lg font-semibold tracking-tight mt-1">
-            Lista de Materiais de Escolas Locais 🎒🏫
+            Sua lista escolar 🎒
           </h3>
           <p className="text-xs text-blue-100 leading-relaxed">
-            Selecione a sua escola e série para carregar a lista de materiais pré-aprovados pela coordenação pedagógica. Compre todos com 1 clique!
+            Anote os itens que você precisa e adicione ao carrinho os que estiverem disponíveis no catálogo. A loja ainda não publica listas oficiais de escolas.
           </p>
         </div>
         <button 
@@ -535,7 +505,7 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
           className="bg-[#FBC02D] hover:bg-[#FBC02D]/90 text-slate-900 font-semibold text-xs px-5 py-3 rounded-xl shadow-xs cursor-pointer shrink-0 transition-all flex items-center gap-1.5"
         >
           <Sparkles className="w-4 h-4" />
-          Acessar Listas de Escolas
+          Montar minha lista
         </button>
       </section>
 
@@ -544,12 +514,13 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
         {/* Playful Capivara tip bubble */}
         <div className="hidden sm:block max-w-xs bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 p-3 rounded-xl shadow-xl border border-slate-100 dark:border-gray-700 text-[10px] leading-snug font-medium select-none text-left relative">
           <div className="font-semibold text-[#1565C0] dark:text-blue-400">🦫 Capitão Dica de Hoje:</div>
-          Copie o código do produto e pague via PIX para ganhar 5% extra de cashback na finalização!
+          Confira preço e estoque no produto. No checkout, o PIX aparece somente quando estiver disponível.
           <div className="absolute -bottom-1 right-5 w-2 h-2 bg-white dark:bg-gray-800 border-r border-b border-slate-100 dark:border-gray-700 rotate-45" />
         </div>
         
         {/* Floating buttons */}
         <div className="flex gap-2 justify-end">
+          {whatsappNumber.replace(/\D/g, '').length >= 12 && (
           <a
             href={`https://wa.me/${whatsappNumber.replace(/\D/g, '')}?text=${encodeURIComponent(whatsappMessage)}`}
             target="_blank"
@@ -562,6 +533,7 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
               ON
             </span>
           </a>
+          )}
         </div>
       </div>
     </div>

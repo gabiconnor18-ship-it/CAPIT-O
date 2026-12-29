@@ -106,6 +106,7 @@ interface AppContextType {
   
   // Extras
   toggleSchoolListItem: (id: string) => void;
+  addSchoolListItem: (name: string, quantity: number) => void;
   addAllSchoolListToCart: () => void;
   toggleGiftListReservation: (id: string) => void;
   addGiftItem: (name: string, description: string) => void;
@@ -219,9 +220,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [authReady, setAuthReady] = useState<boolean>(!isSupabaseConfigured);
 
   // WhatsApp store configurations
-  const [whatsappNumber, setWhatsappNumber] = useState<string>(() =>
-    plainLocalStorageValue('capi_whatsapp_number', "5511987654321")
-  );
+  const [whatsappNumber, setWhatsappNumber] = useState<string>(() => {
+    const saved = plainLocalStorageValue('capi_whatsapp_number', "");
+    // Número de exemplo antigo: nunca exibir como contato da loja.
+    return saved.replace(/\D/g, '') === '5511987654321' ? '' : saved;
+  });
   
   const [whatsappMessage, setWhatsappMessage] = useState<string>(() =>
     plainLocalStorageValue(
@@ -619,7 +622,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const triggerAutoResponse = (userTxt: string) => {
             const txt = userTxt.toLowerCase();
             if (txt.includes('frete') || txt.includes('entrega')) {
-              return "Oferecemos retirada grátis na loja física, entrega expressa local por R$ 10,00 e envio por transportadora para todo o Brasil. Você pode acompanhar seu pedido em tempo real pelo seu Perfil!";
+              return "No checkout: retirada sem custo de frete, entrega local por R$ 10,00 ou transportadora por R$ 19,90. O prazo é confirmado pela loja após o pedido, e você acompanha o status em Minha Conta.";
             }
             if (txt.includes('pagamento') || txt.includes('pix') || txt.includes('cartão')) {
               return "No checkout você pode pagar via PIX pelo Mercado Pago (quando disponível, o QR Code aparece após finalizar) ou pagar na entrega/retirada.";
@@ -628,9 +631,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               return "Se você tiver um código de cupom, digite no campo de cupom do carrinho: o sistema valida na hora e mostra o desconto.";
             }
             if (txt.includes('estojo') || txt.includes('caderno') || txt.includes('mochila')) {
-              return "Temos as melhores embalagens e itens escolares! Nossos produtos têm estampa oficial da Capitão Embalagens. Dê uma olhada nos destaques da tela inicial!";
+              return "Confira os produtos, preços e estoque no catálogo da loja. Se um item não aparecer, ele ainda não está cadastrado para venda.";
             }
-            return "Entendi! O seu contato foi encaminhado para nossa equipe de atendimento humano da Capitão Embalagens. Responderemos em poucos minutos. 🦫💙";
+            return "Posso ajudar com catálogo, entrega, pagamento, cupom e cashback. Para falar com a loja sobre um pedido específico, use os canais informados pela loja.";
           };
 
           const replyMsg: ChatMessage = {
@@ -759,16 +762,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
+  const addSchoolListItem = (name: string, quantity: number) => {
+    const cleanName = name.trim().slice(0, 80);
+    if (!cleanName) return;
+    setSchoolList(prev => [...prev, {
+      id: `school-${Date.now()}`,
+      name: cleanName,
+      quantity: Math.max(1, Math.min(99, quantity || 1)),
+      category: "Minha lista",
+      addedToCart: false,
+    }]);
+  };
+
   const addAllSchoolListToCart = () => {
+    let added = 0;
+    const addedIds = new Set<string>();
     schoolList.forEach(item => {
-      // Find matching product in products
-      const matchedProd = products.find(p => p.name.toLowerCase().includes(item.name.toLowerCase()) || p.category === item.category);
+      const term = item.name.trim().toLowerCase();
+      const matchedProd = products.find(p => p.stock > 0 && (
+        p.name.toLowerCase() === term ||
+        p.name.toLowerCase().includes(term) ||
+        term.includes(p.name.toLowerCase())
+      ));
       if (matchedProd) {
-        addToCart(matchedProd, item.quantity);
+        addToCart(matchedProd, Math.min(item.quantity, matchedProd.stock));
+        added += 1;
+        addedIds.add(item.id);
       }
     });
-    setSchoolList(prev => prev.map(item => ({ ...item, addedToCart: true })));
-    addNotification("Lista de Materiais Integrada! 🎒", "Todos os itens disponíveis da sua lista escolar foram inseridos no carrinho!");
+    setSchoolList(prev => prev.map(item => addedIds.has(item.id) ? { ...item, addedToCart: true } : item));
+    addNotification(
+      added > 0 ? "Lista adicionada ao carrinho 🎒" : "Nenhum item disponível",
+      added > 0
+        ? `${added} ${added === 1 ? "item da sua lista foi adicionado" : "itens da sua lista foram adicionados"} ao carrinho. Confira quantidades e estoque antes de finalizar.`
+        : "Nenhum item da lista corresponde a um produto em estoque no catálogo agora."
+    );
   };
 
   const toggleGiftListReservation = (id: string) => {
@@ -1005,6 +1033,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       deleteCoupon,
       
       toggleSchoolListItem,
+      addSchoolListItem,
       addAllSchoolListToCart,
       toggleGiftListReservation,
       addGiftItem,

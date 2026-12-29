@@ -24,7 +24,6 @@ function AppContent() {
     authConfigured,
     loginCustomer,
     registerCustomer,
-    logoutCustomer
   } = useApp();
 
   // Active customer navigation sub-screen: 'home' | 'cart' | 'profile'
@@ -53,12 +52,7 @@ function AppContent() {
   const [authError, setAuthError] = useState("");
   const [authInfo, setAuthInfo] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
-  // Acesso separado: cliente (entrar/cadastrar) x administração (só login admin)
-  const [authAudience, setAuthAudience] = useState<'customer' | 'admin'>('customer');
   const [showPassword, setShowPassword] = useState(false);
-  const [profileInitialTab, setProfileInitialTab] = useState<'history' | 'admin'>('history');
-
-  const isAdminAccess = authAudience === 'admin';
   // Contraste garantido nos dois temas (fundo e texto sempre opostos).
   const authInputClass = "auth-input w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 pl-10 pr-4 py-2 rounded-2xl text-sm font-medium text-gray-900 dark:text-gray-50 placeholder:text-gray-500 dark:placeholder:text-gray-400 caret-blue-700 dark:caret-amber-300 outline-none focus:ring-2 focus:ring-blue-500/30 dark:focus:ring-amber-400/40 focus:border-blue-500 dark:focus:border-amber-400 transition-all";
   const authLabelClass = "text-[10px] uppercase font-extrabold text-gray-600 dark:text-gray-300 tracking-wider";
@@ -70,13 +64,6 @@ function AppContent() {
     setAuthInfo("");
   };
 
-  const switchAuthAudience = (audience: 'customer' | 'admin') => {
-    setAuthAudience(audience);
-    setAuthMode('login');
-    setShowPassword(false);
-    setAuthError("");
-    setAuthInfo("");
-  };
 
   // LGPD Consent state
   const [lgpdAccepted, setLgpdAccepted] = useState(() => {
@@ -121,19 +108,8 @@ function AppContent() {
     }
     setAuthBusy(true);
     try {
-      if (isAdminAccess) {
-        const result = await loginCustomer(authEmail.trim(), authPassword);
-        if (!result.isAdmin) {
-          await logoutCustomer();
-          setAuthPassword("");
-          setAuthError("Esta conta não tem acesso de administração.");
-          return;
-        }
-        setProfileInitialTab('admin');
-        setCustomerScreen('profile');
-      } else if (authMode === 'login') {
+      if (authMode === 'login') {
         await loginCustomer(authEmail.trim(), authPassword);
-        setProfileInitialTab('history');
       } else {
         if (!authName.trim()) {
           setAuthError("Nome, e-mail e senha são obrigatórios.");
@@ -221,7 +197,7 @@ function AppContent() {
                     />
                   )}
                   {customerScreen === 'profile' && (
-                    <CustomerProfile key={profileInitialTab} initialTab={profileInitialTab} />
+                    <CustomerProfile />
                   )}
                 </div>
               </div>
@@ -280,7 +256,7 @@ function AppContent() {
               initial={{ opacity: 0, scale: 0.93, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.93, y: 20 }}
-              className={`w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden border p-6 space-y-4 relative text-center ${isAdminAccess ? 'bg-amber-50 dark:bg-gray-950 border-amber-300 dark:border-amber-500/50' : 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700'}`}
+              className="bg-white dark:bg-gray-900 w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden border border-gray-200 dark:border-gray-700 p-6 space-y-4 relative text-center"
             >
               {/* Close Button */}
               <button 
@@ -292,37 +268,10 @@ function AppContent() {
                 <X className="w-4 h-4" />
               </button>
 
-              {/* Escolha do tipo de acesso: cliente x administração */}
-              <div className="grid grid-cols-2 p-1 bg-gray-100 dark:bg-gray-800 rounded-2xl text-xs font-bold gap-1" role="tablist" aria-label="Tipo de acesso">
-                <button
-                  type="button"
-                  onClick={() => switchAuthAudience('customer')}
-                  className={`py-2 rounded-xl transition-all cursor-pointer text-center flex items-center justify-center gap-1.5 ${
-                    !isAdminAccess
-                      ? 'bg-white dark:bg-gray-700 text-blue-700 dark:text-white shadow-xs'
-                      : 'text-gray-600 hover:text-gray-800 dark:text-gray-300 dark:hover:text-white'
-                  }`}
-                >
-                  <User className="w-3.5 h-3.5" /> Cliente
-                </button>
-                <button
-                  type="button"
-                  onClick={() => switchAuthAudience('admin')}
-                  className={`py-2 rounded-xl transition-all cursor-pointer text-center flex items-center justify-center gap-1.5 ${
-                    isAdminAccess
-                      ? 'bg-amber-400 text-slate-900 shadow-xs'
-                      : 'text-gray-600 hover:text-gray-800 dark:text-gray-300 dark:hover:text-white'
-                  }`}
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" /> Administração
-                </button>
-              </div>
 
               <div className="space-y-2">
-                <div className={`mx-auto w-12 h-12 rounded-full flex items-center justify-center border ${isAdminAccess ? 'bg-amber-100 dark:bg-amber-950/60 border-amber-300 dark:border-amber-500/50' : 'bg-blue-50 dark:bg-blue-950/40 border-blue-100 dark:border-blue-900/40'}`}>
-                  {isAdminAccess ? (
-                    <ShieldCheck className="w-5 h-5 text-amber-600 dark:text-amber-400" />
-                  ) : authMode === 'login' ? (
+                <div className="mx-auto w-12 h-12 bg-blue-50 dark:bg-blue-950/40 rounded-full flex items-center justify-center border border-blue-100 dark:border-blue-900/40">
+                  {authMode === 'login' ? (
                     <LogIn className="w-5 h-5 text-blue-700 dark:text-blue-400" />
                   ) : (
                     <UserCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
@@ -330,20 +279,17 @@ function AppContent() {
                 </div>
                 <div>
                   <h3 className="text-base font-black text-gray-900 dark:text-white tracking-tight">
-                    {isAdminAccess ? 'Acesso da Administração' : authMode === 'login' ? 'Entrar no Portal' : 'Criar Nova Conta'}
+                    {authMode === 'login' ? 'Entrar no Portal' : 'Criar Nova Conta'}
                   </h3>
                   <p className="text-[11px] text-gray-600 dark:text-gray-300 mt-1">
-                    {isAdminAccess
-                      ? "Área restrita da equipe. Entre com a conta de administrador da loja."
-                      : authMode === 'login'
-                        ? "Acesse seu perfil de cliente para gerenciar cashbacks e ver pedidos."
-                        : "Crie sua conta hoje para acumular cashbacks e descontos exclusivos."}
+                    {authMode === 'login'
+                      ? "Acesse seu perfil de cliente para gerenciar cashbacks e ver pedidos."
+                      : "Crie sua conta hoje para acumular cashbacks e descontos exclusivos."}
                   </p>
                 </div>
               </div>
 
-              {/* Mode switching tabs (só cliente; administração é só login) */}
-              {!isAdminAccess && (
+              {/* Mode switching tabs do cliente */}
               <div className="grid grid-cols-2 p-1 bg-gray-100 dark:bg-gray-800 rounded-2xl text-xs font-bold gap-1">
                 <button
                   type="button"
@@ -368,7 +314,6 @@ function AppContent() {
                   Cadastrar
                 </button>
               </div>
-              )}
 
               {/* Error messages if any */}
               {authError && (
@@ -394,7 +339,7 @@ function AppContent() {
 
               {/* Main inputs */}
               <form onSubmit={handleAuthSubmit} className="space-y-3 text-left">
-                {!isAdminAccess && authMode === 'register' && (
+                {authMode === 'register' && (
                   <>
                     <div className="space-y-1">
                       <label className={authLabelClass}>Nome Completo</label>
@@ -453,7 +398,7 @@ function AppContent() {
                       type={showPassword ? "text" : "password"}
                       required
                       placeholder="Sua senha secreta"
-                      autoComplete={authMode === 'register' && !isAdminAccess ? "new-password" : "current-password"}
+                      autoComplete={authMode === 'register' ? "new-password" : "current-password"}
                       value={authPassword}
                       onChange={(e) => setAuthPassword(e.target.value)}
                       className={`${authInputClass} pr-11`}
@@ -473,17 +418,17 @@ function AppContent() {
                 <button
                   type="submit"
                   disabled={!authConfigured || authBusy}
-                  className={`w-full font-extrabold py-2.5 rounded-2xl text-xs shadow-md transition-all mt-4 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${isAdminAccess ? 'bg-gradient-to-r from-amber-400 to-amber-500 text-slate-900 shadow-amber-500/20' : 'bg-gradient-to-r from-blue-700 to-blue-600 text-white shadow-blue-500/10'}`}
+                  className="w-full text-white font-extrabold py-2.5 rounded-2xl text-xs shadow-md shadow-blue-500/10 transition-all mt-4 bg-gradient-to-r from-blue-700 to-blue-600 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   {!authConfigured
                     ? "Login indisponível (modo vitrine)"
                     : authBusy
                       ? "Aguarde..."
-                      : isAdminAccess ? "Acessar Administração" : authMode === 'login' ? "Acessar Minha Conta" : "Criar Conta"}
+                      : authMode === 'login' ? "Acessar Minha Conta" : "Criar Conta"}
                 </button>
               </form>
 
-              {!isAdminAccess && authMode !== 'register' && (
+              {authMode !== 'register' && (
                 <>
                   <div className="relative py-2 select-none">
                     <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-gray-150 dark:border-gray-800" /></div>

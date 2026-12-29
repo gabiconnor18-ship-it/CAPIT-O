@@ -25,7 +25,7 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
   onOpenSchoolList,
   onOpenScanner
 }) => {
-  const { cart, activeTheme, toggleTheme, notifications, markNotificationsAsRead, isAdmin } = useApp();
+  const { cart, activeTheme, toggleTheme, notifications, markNotificationsAsRead } = useApp();
   const [searchTerm, setSearchTerm] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
@@ -245,15 +245,6 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
             >
               <span>💬</span> Atendimento Online
             </button>
-            {isAdmin && (
-              <button
-                onClick={onNavigateToProfile}
-                className="transition-all cursor-pointer flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider bg-amber-400 hover:bg-amber-300 text-slate-900 border border-amber-300 shadow-md shadow-amber-400/20"
-                id="capi-admin-header"
-              >
-                <span>⚙️</span> Painel Gerente
-              </button>
-            )}
           </div>
           <div className="text-[10px] sm:text-[11px] text-blue-200 font-medium">
             🚚 Frete Grátis nas compras acima de R$ 150

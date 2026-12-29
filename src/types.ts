@@ -41,6 +41,13 @@ export interface Order {
     city: string;
     state: string;
     zipCode: string;
+    /** Pedido manual do PDV: dados do cliente guardados no address jsonb. */
+    neighborhood?: string;
+    customerName?: string;
+    customerPhone?: string;
+    note?: string;
+    channel?: string;
+    manual?: boolean;
   };
   trackingCode: string;
   statusHistory: { status: string; date: string; description: string }[];

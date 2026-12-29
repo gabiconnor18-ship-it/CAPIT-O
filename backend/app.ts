@@ -993,6 +993,284 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
   }
 });
 
+
+// ---------------------------------------------------------------------------
+// PEDIDO MANUAL DO PDV — só admin cadastra/adiciona quando precisar
+// (balcão/retirada ou delivery, sem conta de cliente: customer_id null).
+// Total recalculado pelos preços do banco; estoque baixado com update
+// condicional (stock = valor lido) p/ nunca ficar negativo em concorrência,
+// com reversão de tudo que já baixou se qualquer passo falhar — sem pedido
+// parcial. Não usa a RPC do checkout porque ela exige customer/cashback.
+// ---------------------------------------------------------------------------
+const MANUAL_PAYMENT_METHODS = [
+  "Dinheiro",
+  "PIX",
+  "Cartão",
+  "Pagar na entrega",
+] as const;
+
+function saoPauloStamp(): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hour12: false,
+  }).formatToParts(new Date());
+  const get = (t: string) => parts.find((x) => x.type === t)?.value || "00";
+  return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}`;
+}
+
+app.post(
+  "/api/admin/orders",
+  rateLimit(60, "admin-create-order"),
+  ...adminOnly,
+  async (req, res) => {
+    // Estoques já baixados nesta requisição, p/ reverter em qualquer erro.
+    const decremented: { productId: string; quantity: number }[] = [];
+    const rollbackStock = async () => {
+      for (const { productId, quantity } of decremented.splice(0).reverse()) {
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const { data: current } = await supabaseAdmin!
+            .from("products").select("stock").eq("id", productId).maybeSingle();
+          if (!current) break;
+          const { data: updated } = await supabaseAdmin!
+            .from("products")
+            .update({ stock: Number(current.stock) + quantity })
+            .eq("id", productId)
+            .eq("stock", current.stock)
+            .select("id");
+          if (updated && updated.length > 0) break;
+        }
+      }
+    };
+
+    try {
+      const body = isRecord(req.body) ? req.body : {};
+      const channelRaw = String(body.channel ?? body.tipo ?? "").toLowerCase();
+      const isDelivery =
+        channelRaw === "delivery" || channelRaw === "entrega" ||
+        body.deliveryOption === "Entrega";
+      const isPickup =
+        channelRaw === "balcao" || channelRaw === "balcão" ||
+        channelRaw === "retirada" || body.deliveryOption === "Retirada na Loja";
+      if (!isDelivery && !isPickup) {
+        return res.status(400).json({
+          error: "Informe o tipo do pedido: balcão ou delivery.",
+        });
+      }
+
+      const customerName =
+        cleanString(body.customerName ?? body.nome, 120) || "";
+      const customerPhone =
+        cleanString(body.customerPhone ?? body.telefone, 30) || "";
+      const note = cleanString(body.note ?? body.observacao, 500) || "";
+      const paymentMethod = cleanString(
+        body.paymentMethod ?? body.pagamento, 60
+      );
+      if (
+        !paymentMethod ||
+        !(MANUAL_PAYMENT_METHODS as readonly string[]).includes(paymentMethod)
+      ) {
+        return res.status(400).json({
+          error: `Forma de pagamento inválida. Use: ${MANUAL_PAYMENT_METHODS.join(", ")}.`,
+        });
+      }
+      const paid =
+        body.paid === true || body.pago === true || body.pagoSimNao === true;
+
+      const addressRaw = isRecord(body.address) ? body.address : {};
+      const address = {
+        street: cleanString(addressRaw.street ?? body.street, 200) || "",
+        number:
+          typeof (addressRaw.number ?? body.number) === "string" ||
+          typeof (addressRaw.number ?? body.number) === "number"
+            ? String(addressRaw.number ?? body.number).slice(0, 30)
+            : "",
+        neighborhood:
+          cleanString(addressRaw.neighborhood ?? body.neighborhood, 100) || "",
+        city: cleanString(addressRaw.city ?? body.city, 100) || "",
+        state: cleanString(addressRaw.state ?? body.state, 30) || "",
+        zipCode:
+          cleanString(addressRaw.zipCode ?? addressRaw.zip_code ?? body.zipCode, 20) || "",
+        customerName,
+        customerPhone,
+        note,
+        channel: isDelivery ? "delivery" : "balcao",
+        manual: true,
+      };
+      if (isDelivery && (!address.street || !address.city)) {
+        return res.status(400).json({
+          error: "Pedido delivery precisa de rua e cidade do cliente.",
+        });
+      }
+
+      const itemsRaw = body.items;
+      if (!Array.isArray(itemsRaw) || itemsRaw.length === 0 || itemsRaw.length > 100) {
+        return res.status(400).json({
+          error: "Adicione pelo menos um produto ao pedido.",
+        });
+      }
+      const quantityByProduct = new Map<string, number>();
+      for (const item of itemsRaw) {
+        if (!isRecord(item)) {
+          return res.status(400).json({ error: "Item do pedido inválido." });
+        }
+        const productId =
+          (typeof item.productId === "string" ? item.productId : null) ??
+          (isRecord(item.product) && typeof item.product.id === "string"
+            ? item.product.id
+            : null) ??
+          (typeof item.id === "string" ? item.id : null);
+        const quantity = Number(item.quantity);
+        if (
+          !productId || productId.length > 100 ||
+          !Number.isInteger(quantity) || quantity < 1 || quantity > 1000
+        ) {
+          return res.status(400).json({
+            error: "Item ou quantidade inválidos no pedido.",
+          });
+        }
+        quantityByProduct.set(
+          productId,
+          (quantityByProduct.get(productId) || 0) + quantity
+        );
+      }
+
+      // Produtos do banco (preço/estoque reais), em ordem de id.
+      const productIds = [...quantityByProduct.keys()].sort();
+      const { data: productRows, error: productsError } = await supabaseAdmin!
+        .from("products").select("*").in("id", productIds);
+      if (productsError) throw productsError;
+      const byId = new Map((productRows || []).map((r: any) => [r.id, r]));
+
+      let subtotal = 0;
+      const itemsSnapshot: any[] = [];
+      for (const productId of productIds) {
+        const quantity = quantityByProduct.get(productId)!;
+        const row = byId.get(productId);
+        if (!row || row.is_active === false) {
+          return res.status(400).json({
+            error: `Produto não encontrado ou inativo: ${productId}.`,
+          });
+        }
+        if (quantity > Number(row.stock)) {
+          return res.status(409).json({
+            error: `Estoque insuficiente para "${row.name}" (disponível: ${row.stock}).`,
+          });
+        }
+        const price = Number(row.price);
+        const promo = row.promo_price === null ? null : Number(row.promo_price);
+        const unit = promo !== null && promo > 0 && promo < price ? promo : price;
+        subtotal += round2(unit * quantity);
+        itemsSnapshot.push({
+          product: {
+            ...db.mapProductFromDb(row),
+            stock: Number(row.stock) - quantity,
+          },
+          quantity,
+        });
+      }
+      subtotal = round2(subtotal);
+
+      // Baixa condicional: só grava se o estoque ainda for o valor lido.
+      // Se outra venda mexeu no meio, relê e tenta de novo (ou recusa).
+      for (const productId of productIds) {
+        const quantity = quantityByProduct.get(productId)!;
+        let done = false;
+        for (let attempt = 0; attempt < 5 && !done; attempt++) {
+          const { data: current, error: readError } = await supabaseAdmin!
+            .from("products").select("stock, name, is_active")
+            .eq("id", productId).maybeSingle();
+          if (readError) throw readError;
+          if (!current || current.is_active === false) {
+            await rollbackStock();
+            return res.status(400).json({
+              error: `Produto não encontrado ou inativo: ${productId}.`,
+            });
+          }
+          if (quantity > Number(current.stock)) {
+            await rollbackStock();
+            return res.status(409).json({
+              error: `Estoque insuficiente para "${current.name}" (disponível: ${current.stock}).`,
+            });
+          }
+          const { data: updated, error: updateError } = await supabaseAdmin!
+            .from("products")
+            .update({ stock: Number(current.stock) - quantity })
+            .eq("id", productId)
+            .eq("stock", current.stock)
+            .select("id");
+          if (updateError) throw updateError;
+          done = Boolean(updated && updated.length > 0);
+        }
+        if (!done) {
+          await rollbackStock();
+          return res.status(409).json({
+            error: "Estoque mudou durante o cadastro. Confira e tente de novo.",
+          });
+        }
+        decremented.push({ productId, quantity });
+      }
+
+      const stamp = saoPauloStamp();
+      const paymentStatus = paid
+        ? "paid"
+        : paymentMethod === "Pagar na entrega"
+          ? "on_delivery"
+          : "pending";
+      let orderRow: any = null;
+      let lastError: any = null;
+      for (let attempt = 0; attempt < 3 && !orderRow; attempt++) {
+        const { data, error } = await supabaseAdmin!
+          .from("orders")
+          .insert([{
+            id: `PED-${crypto.randomInt(100000, 1000000)}`,
+            customer_id: null,
+            date: stamp,
+            items: itemsSnapshot,
+            total: subtotal,
+            status: "Preparando",
+            payment_method: paymentMethod,
+            delivery_option: isDelivery ? "Entrega" : "Retirada na Loja",
+            address,
+            tracking_code: `CAP-${crypto.randomBytes(4).toString("hex").toUpperCase()}`,
+            status_history: [{
+              status: "Preparando",
+              date: stamp,
+              description: "Pedido cadastrado manualmente no PDV.",
+            }],
+            pix_confirmed: paid && paymentMethod === "PIX",
+            subtotal,
+            shipping_cost: 0,
+            coupon_discount: 0,
+            cashback_used: 0,
+            cashback_earned: 0,
+            loyalty_points_earned: 0,
+            payment_status: paymentStatus,
+            paid_at: paid ? new Date().toISOString() : null,
+          }])
+          .select()
+          .single();
+        if (!error) orderRow = data;
+        else {
+          lastError = error;
+          if (error.code !== "23505") break; // colisão de id: tenta outro
+        }
+      }
+      if (!orderRow) {
+        await rollbackStock();
+        throw lastError || new Error("Falha ao cadastrar pedido manual.");
+      }
+      return res.status(201).json(mapOrderRow(orderRow));
+    } catch (error) {
+      await rollbackStock().catch((e) =>
+        console.error("Erro ao reverter estoque do pedido manual:", e)
+      );
+      console.error("Erro ao cadastrar pedido manual:", error);
+      return res.status(500).json({ error: "Erro ao cadastrar pedido." });
+    }
+  }
+);
+
 // Mesmos valores do CHECK de orders.status no SUPABASE_SETUP.sql.
 const ORDER_STATUSES = [
   "Pendente",

@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
+import type { ManualOrderPayload } from '../supabase';
 import { Product, Order, CATEGORIES } from '../types';
 import {
   Home, MonitorSmartphone, History, CircleDollarSign, FileBarChart, Wallet,
   Package, Boxes, CheckCircle2, Clock, FileText, Pencil, Plus, Trash2, X,
   Search, Download, ShieldCheck, LogOut, AlertTriangle, ArrowUpDown, Menu,
   DollarSign, ShoppingBag, Receipt, PackageCheck, RefreshCw, Eye, MapPin,
-  ChevronRight, Store, Bike,
+  ChevronRight, Store, Bike, Minus, User, Phone,
 } from 'lucide-react';
 
 /**
@@ -165,14 +166,18 @@ function EmptySales({ text = 'Nenhuma venda ainda neste período.' }: { text?: s
 const orderNumber = (o: Order) => `#${String(o.id).replace(/^#/, '')}`;
 const orderAddress = (o: Order) =>
   o.address?.street
-    ? `${o.address.street}, Nº ${o.address.number} - ${o.address.city}/${o.address.state}`
+    ? `${o.address.street}${o.address.number ? `, Nº ${o.address.number}` : ''}${o.address.neighborhood ? ` - ${o.address.neighborhood}` : ''}${o.address.city ? ` - ${o.address.city}${o.address.state ? `/${o.address.state}` : ''}` : ''}`
     : '';
+/** Nome/telefone do cliente (pedido manual guarda no address jsonb). */
+const customerName = (o: Order) => o.address?.customerName || '';
+const customerPhone = (o: Order) => o.address?.customerPhone || '';
 const isPickup = (o: Order) => /retirada|balc/i.test(o.deliveryOption || '');
 const channelLabel = (o: Order) => o.deliveryOption || 'Loja online';
 
 function matchesSearch(o: Order, q: string) {
   if (!q.trim()) return true;
   const hay = [o.id, o.paymentMethod, o.deliveryOption, orderAddress(o),
+    customerName(o), customerPhone(o), o.address?.note || '',
     ...(o.items || []).map(i => i.product.name)].join(' ').toLowerCase();
   return hay.includes(q.trim().toLowerCase());
 }
@@ -183,7 +188,7 @@ interface MenuItem { id: ModuleId; label: string; icon: React.ReactNode; badge?:
 interface MenuGroup { title?: string; items: MenuItem[]; }
 
 export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }> = ({ userEmail, onLogout }) => {
-  const { products, addProduct, updateProduct, deleteProduct, orders, refreshOrders, confirmPixPayment, updateOrderStatus, coupons, addCoupon, toggleCouponStatus, deleteCoupon } = useApp();
+  const { products, addProduct, updateProduct, deleteProduct, orders, refreshOrders, addManualOrder, confirmPixPayment, updateOrderStatus, coupons, addCoupon, toggleCouponStatus, deleteCoupon } = useApp();
   const [module, setModule] = useState<ModuleId>('home');
   const [period, setPeriod] = useState<PeriodId>('today');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -340,7 +345,8 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
           )}
           {module === 'pdv' && (
             <PdvModule
-              orders={orders} refreshOrders={refreshOrders}
+              orders={orders} products={products} refreshOrders={refreshOrders}
+              addManualOrder={addManualOrder}
               confirmPixPayment={confirmPixPayment} updateOrderStatus={updateOrderStatus}
             />
           )}
@@ -450,17 +456,21 @@ function HomeModule({ go, pendingCount, lowStockCount }: {
 
 /* ---------------- PDV: quadro de pedidos ---------------- */
 
-function PdvModule({ orders, refreshOrders, confirmPixPayment, updateOrderStatus }: {
+function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPixPayment, updateOrderStatus }: {
   orders: Order[];
+  products: Product[];
   refreshOrders: () => Promise<Order[]>;
+  addManualOrder: (payload: ManualOrderPayload) => Promise<Order>;
   confirmPixPayment: (id: string) => void;
   updateOrderStatus: (id: string, status: Order['status']) => void;
 }) {
-  const [channel, setChannel] = useState<'todos' | 'balcao' | 'delivery'>('todos');
   const [pdvTab, setPdvTab] = useState<PdvTab>('preparando');
   const [search, setSearch] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  // Formulário de novo pedido: null = fechado; senão o tipo escolhido.
+  const [formChannel, setFormChannel] = useState<'balcao' | 'delivery' | null>(null);
+  const [success, setSuccess] = useState('');
 
   const refresh = async () => {
     setRefreshing(true);
@@ -468,7 +478,6 @@ function PdvModule({ orders, refreshOrders, confirmPixPayment, updateOrderStatus
   };
 
   const visible = orders
-    .filter(o => channel === 'todos' || (channel === 'balcao' ? isPickup(o) : !isPickup(o)))
     .filter(o => pdvTabOf(o.status) === pdvTab)
     .filter(o => matchesSearch(o, search))
     .slice().reverse();
@@ -480,6 +489,14 @@ function PdvModule({ orders, refreshOrders, confirmPixPayment, updateOrderStatus
   const activeCount = chips.reduce((a, c) => a + c.count, 0);
   const currentTab = chips.find(c => c.id === pdvTab) ?? chips[0];
 
+  const onOrderCreated = (order: Order) => {
+    setFormChannel(null);
+    setSearch('');
+    setPdvTab('preparando');
+    setOpenId(order.id);
+    setSuccess(`Pedido ${orderNumber(order)} cadastrado e já está em Preparando.`);
+  };
+
   return (
     <div className="space-y-4 -mx-3 sm:-mx-6 -mt-5">
       {/* Topo escuro do PDV */}
@@ -488,38 +505,42 @@ function PdvModule({ orders, refreshOrders, confirmPixPayment, updateOrderStatus
           <h2 className="text-lg font-black tracking-tight">PDV - Frente de Caixa</h2>
           <span className="text-[11px] text-gray-400 font-bold">{activeCount} pedido{activeCount !== 1 ? 's' : ''} em andamento</span>
         </div>
-        {/* Balcão = retirada na loja; Delivery = entrega. Filtram o quadro
-            (pedido manual não existe na API atual — ver relatório). */}
+        {/* Cadastrar/adicionar pedido quando precisar: os botões abrem o
+            formulário de novo pedido já no tipo escolhido. */}
         <div className="grid grid-cols-2 gap-3 max-w-6xl mx-auto">
           <button
             type="button"
-            onClick={() => setChannel(c => (c === 'balcao' ? 'todos' : 'balcao'))}
-            className={`py-4 rounded-2xl font-black text-sm sm:text-base flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98] ${
-              channel === 'balcao' ? 'bg-white text-gray-900 ring-4 ring-orange-500/60' : 'bg-gray-800 text-white hover:bg-gray-700 border border-gray-700'
-            }`}
+            onClick={() => { setSuccess(''); setFormChannel('balcao'); }}
+            className="py-4 rounded-2xl font-black text-sm sm:text-base flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98] bg-gray-800 text-white hover:bg-gray-700 border border-gray-700"
           >
             <Store className="w-5 h-5" /> PEDIDO BALCÃO
           </button>
           <button
             type="button"
-            onClick={() => setChannel(c => (c === 'delivery' ? 'todos' : 'delivery'))}
-            className={`py-4 rounded-2xl font-black text-sm sm:text-base flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98] ${
-              channel === 'delivery' ? 'bg-orange-600 ring-4 ring-white/50' : 'bg-orange-500 hover:bg-orange-400'
-            } text-white`}
+            onClick={() => { setSuccess(''); setFormChannel('delivery'); }}
+            className="py-4 rounded-2xl font-black text-sm sm:text-base flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98] bg-orange-500 hover:bg-orange-400 text-white"
           >
             <Bike className="w-5 h-5" /> PEDIDO DELIVERY
           </button>
         </div>
+        <button
+          type="button"
+          onClick={() => { setSuccess(''); setFormChannel('balcao'); }}
+          className="w-full max-w-6xl mx-auto py-3 rounded-2xl font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.99] bg-emerald-600 hover:bg-emerald-500 text-white"
+        >
+          <Plus className="w-5 h-5" /> Novo Pedido
+        </button>
         <p className="text-[11px] text-gray-400 max-w-6xl mx-auto">
-          {channel === 'todos'
-            ? 'Mostrando balcão e delivery. Toque em Balcão (retirada) ou Delivery (entrega) para filtrar.'
-            : channel === 'balcao'
-              ? 'Filtrando pedidos de balcão/retirada na loja. Toque de novo para ver os dois canais.'
-              : 'Filtrando pedidos de entrega (delivery/transportadora). Toque de novo para ver os dois canais.'}
+          Toque em Balcão ou Delivery para cadastrar um pedido novo e adicionar os produtos.
         </p>
       </div>
 
       <div className="px-3 sm:px-6 space-y-3 max-w-6xl mx-auto w-full">
+        {success && (
+          <div className="bg-emerald-50 border border-emerald-300 text-emerald-800 font-bold text-sm rounded-2xl px-4 py-3 flex items-center gap-2">
+            <CheckCircle2 className="w-5 h-5 shrink-0" /> {success}
+          </div>
+        )}
         {/* Barra de ações */}
         <div className="flex gap-2">
           <div className="relative flex-1">
@@ -566,7 +587,7 @@ function PdvModule({ orders, refreshOrders, confirmPixPayment, updateOrderStatus
 
         {visible.length === 0 ? (
           <div className={cardClass}>
-            <EmptySales text={(search || channel !== 'todos') && currentTab.count > 0 ? 'Nenhum pedido nesse filtro.' : currentTab.emptyText} />
+            <EmptySales text={search && currentTab.count > 0 ? 'Nenhum pedido nesse filtro.' : currentTab.emptyText} />
           </div>
         ) : (
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
@@ -582,6 +603,351 @@ function PdvModule({ orders, refreshOrders, confirmPixPayment, updateOrderStatus
             ))}
           </div>
         )}
+      </div>
+
+      {formChannel && (
+        <NewOrderForm
+          initialChannel={formChannel}
+          products={products}
+          addManualOrder={addManualOrder}
+          onClose={() => setFormChannel(null)}
+          onCreated={onOrderCreated}
+        />
+      )}
+    </div>
+  );
+}
+
+/* ---------------- Novo pedido manual (cadastrar/adicionar) ---------------- */
+
+const MANUAL_PAYMENTS = ['Dinheiro', 'PIX', 'Cartão', 'Pagar na entrega'] as const;
+const productUnitPrice = (p: Product) =>
+  p.promoPrice && p.promoPrice > 0 && p.promoPrice < p.price ? p.promoPrice : p.price;
+
+function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCreated }: {
+  initialChannel: 'balcao' | 'delivery';
+  products: Product[];
+  addManualOrder: (payload: ManualOrderPayload) => Promise<Order>;
+  onClose: () => void;
+  onCreated: (order: Order) => void;
+}) {
+  const [channel, setChannel] = useState<'balcao' | 'delivery'>(initialChannel);
+  const [customerNameInput, setCustomerNameInput] = useState('');
+  const [customerPhoneInput, setCustomerPhoneInput] = useState('');
+  const [street, setStreet] = useState('');
+  const [number, setNumber] = useState('');
+  const [neighborhood, setNeighborhood] = useState('');
+  const [city, setCity] = useState('');
+  const [stateUf, setStateUf] = useState('');
+  const [zipCode, setZipCode] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<string>('Dinheiro');
+  const [paid, setPaid] = useState(false);
+  const [note, setNote] = useState('');
+  const [productSearch, setProductSearch] = useState('');
+  const [quantities, setQuantities] = useState<Record<string, number>>({});
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const selected = useMemo(
+    () => products
+      .filter(p => (quantities[p.id] || 0) > 0)
+      .map(p => ({ product: p, quantity: quantities[p.id] })),
+    [products, quantities]
+  );
+  const total = selected.reduce(
+    (sum, i) => sum + productUnitPrice(i.product) * i.quantity, 0
+  );
+  const itemsCount = selected.reduce((sum, i) => sum + i.quantity, 0);
+
+  const catalog = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    return products
+      .filter(p => !q || [p.name, p.brand, p.category, p.code]
+        .join(' ').toLowerCase().includes(q))
+      .slice(0, 60);
+  }, [products, productSearch]);
+
+  const setQty = (p: Product, qty: number) => {
+    setError('');
+    setQuantities(prev => {
+      const next = { ...prev };
+      const clamped = Math.max(0, Math.min(qty, p.stock));
+      if (clamped === 0) delete next[p.id];
+      else next[p.id] = clamped;
+      return next;
+    });
+  };
+
+  const submit = async () => {
+    setError('');
+    if (!customerNameInput.trim()) {
+      setError('Informe o nome do cliente.');
+      return;
+    }
+    if (channel === 'delivery' && (!street.trim() || !city.trim())) {
+      setError('Pedido delivery precisa de rua e cidade.');
+      return;
+    }
+    if (selected.length === 0) {
+      setError('Adicione pelo menos um produto ao pedido.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const order = await addManualOrder({
+        channel,
+        customerName: customerNameInput.trim(),
+        customerPhone: customerPhoneInput.trim(),
+        address: {
+          street: street.trim(), number: number.trim(),
+          neighborhood: neighborhood.trim(), city: city.trim(),
+          state: stateUf.trim(), zipCode: zipCode.trim(),
+        },
+        paymentMethod,
+        paid,
+        note: note.trim(),
+        items: selected.map(i => ({ productId: i.product.id, quantity: i.quantity })),
+      });
+      onCreated(order);
+    } catch (err: any) {
+      setError(err?.message || 'Não foi possível cadastrar o pedido. Tente de novo.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const labelClass = 'block text-[11px] font-extrabold uppercase tracking-wider text-gray-500 mb-1';
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center" role="dialog" aria-modal="true" aria-label="Novo pedido">
+      <div className="bg-gray-100 w-full max-w-2xl max-h-[96vh] sm:max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl shadow-2xl">
+        {/* Cabeçalho fixo */}
+        <div className="sticky top-0 z-10 bg-gray-900 text-white px-4 sm:px-6 py-4 flex items-center justify-between gap-3 rounded-t-3xl">
+          <div>
+            <h3 className="text-base sm:text-lg font-black tracking-tight">Novo Pedido</h3>
+            <p className="text-[11px] text-gray-400">Cadastre o cliente e adicione os produtos</p>
+          </div>
+          <button type="button" onClick={onClose} disabled={saving} className="p-2 rounded-xl hover:bg-white/10 cursor-pointer disabled:opacity-50" aria-label="Fechar">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="px-4 sm:px-6 py-4 space-y-4">
+          {/* Tipo */}
+          <div className="grid grid-cols-2 gap-3">
+            <button
+              type="button" onClick={() => setChannel('balcao')}
+              className={`py-3.5 rounded-2xl font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98] ${
+                channel === 'balcao' ? 'bg-gray-900 text-white ring-4 ring-orange-500/50' : 'bg-white text-gray-600 border border-gray-300'
+              }`}
+            >
+              <Store className="w-5 h-5" /> BALCÃO
+            </button>
+            <button
+              type="button" onClick={() => setChannel('delivery')}
+              className={`py-3.5 rounded-2xl font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98] ${
+                channel === 'delivery' ? 'bg-orange-500 text-white ring-4 ring-orange-500/40' : 'bg-white text-gray-600 border border-gray-300'
+              }`}
+            >
+              <Bike className="w-5 h-5" /> DELIVERY
+            </button>
+          </div>
+
+          {/* Cliente */}
+          <section className={cardClass}>
+            <h4 className="font-black text-gray-900 text-sm mb-3 flex items-center gap-2">
+              <User className="w-4 h-4 text-[#0B3D91]" /> Cliente
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className={labelClass} htmlFor="manual-name">Nome do cliente *</label>
+                <input id="manual-name" value={customerNameInput} onChange={e => setCustomerNameInput(e.target.value)}
+                  placeholder="Ex.: Maria Silva" className={inputClass} autoComplete="name" />
+              </div>
+              <div>
+                <label className={labelClass} htmlFor="manual-phone">Telefone / WhatsApp</label>
+                <input id="manual-phone" value={customerPhoneInput} onChange={e => setCustomerPhoneInput(e.target.value)}
+                  placeholder="(11) 99999-9999" className={inputClass} inputMode="tel" autoComplete="tel" />
+              </div>
+            </div>
+            {channel === 'delivery' && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-3">
+                <div className="col-span-2">
+                  <label className={labelClass} htmlFor="manual-street">Rua *</label>
+                  <input id="manual-street" value={street} onChange={e => setStreet(e.target.value)}
+                    placeholder="Rua / Avenida" className={inputClass} />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="manual-number">Número</label>
+                  <input id="manual-number" value={number} onChange={e => setNumber(e.target.value)}
+                    placeholder="123" className={inputClass} inputMode="numeric" />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="manual-neighborhood">Bairro</label>
+                  <input id="manual-neighborhood" value={neighborhood} onChange={e => setNeighborhood(e.target.value)}
+                    placeholder="Bairro" className={inputClass} />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="manual-city">Cidade *</label>
+                  <input id="manual-city" value={city} onChange={e => setCity(e.target.value)}
+                    placeholder="Cidade" className={inputClass} />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="manual-state">UF</label>
+                  <input id="manual-state" value={stateUf} onChange={e => setStateUf(e.target.value.toUpperCase().slice(0, 2))}
+                    placeholder="SP" className={inputClass} />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="manual-zip">CEP</label>
+                  <input id="manual-zip" value={zipCode} onChange={e => setZipCode(e.target.value)}
+                    placeholder="00000-000" className={inputClass} inputMode="numeric" />
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* ADICIONAR ITENS — parte principal */}
+          <section className={cardClass}>
+            <h4 className="font-black text-gray-900 text-sm mb-1 flex items-center gap-2">
+              <ShoppingBag className="w-4 h-4 text-orange-500" /> Adicionar produtos
+            </h4>
+            <p className="text-[11px] text-gray-500 mb-3">Busque e toque no <strong>+</strong> para adicionar. Dá para adicionar vários produtos e ajustar a quantidade.</p>
+            <div className="relative mb-3">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+              <input
+                value={productSearch} onChange={e => setProductSearch(e.target.value)}
+                placeholder="Buscar produto pelo nome, marca ou código"
+                className={`${inputClass} pl-9 py-2.5`} aria-label="Buscar produto"
+              />
+            </div>
+            <div className="max-h-72 overflow-y-auto divide-y divide-gray-100 -mx-1 px-1">
+              {catalog.length === 0 && (
+                <p className="text-sm text-gray-500 py-6 text-center">Nenhum produto encontrado.</p>
+              )}
+              {catalog.map(p => {
+                const qty = quantities[p.id] || 0;
+                const out = p.stock <= 0;
+                return (
+                  <div key={p.id} className="flex items-center gap-3 py-2.5">
+                    <img src={p.image} alt="" className="w-11 h-11 rounded-xl object-cover bg-gray-100 shrink-0" loading="lazy" />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm font-bold text-gray-900 truncate">{p.name}</p>
+                      <p className="text-[11px] text-gray-500">
+                        <span className="font-black text-[#0B3D91]">{fmtBRL(productUnitPrice(p))}</span>
+                        {p.promoPrice && p.promoPrice < p.price && (
+                          <span className="line-through ml-1">{fmtBRL(p.price)}</span>
+                        )}
+                        {' • '}{out ? <span className="text-red-600 font-bold">sem estoque</span> : `estoque: ${p.stock}`}
+                      </p>
+                    </div>
+                    {qty === 0 ? (
+                      <button
+                        type="button" disabled={out} onClick={() => setQty(p, 1)}
+                        className="bg-orange-500 hover:bg-orange-400 disabled:bg-gray-200 disabled:text-gray-400 text-white font-black px-3.5 py-2.5 rounded-xl text-sm flex items-center gap-1 cursor-pointer active:scale-95 transition-all shrink-0"
+                        aria-label={`Adicionar ${p.name}`}
+                      >
+                        <Plus className="w-4 h-4" /> Adicionar
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button type="button" onClick={() => setQty(p, qty - 1)} aria-label="Diminuir quantidade"
+                          className="w-9 h-10 bg-gray-100 hover:bg-gray-200 rounded-xl flex items-center justify-center cursor-pointer active:scale-95">
+                          <Minus className="w-4 h-4" />
+                        </button>
+                        <span className="w-8 text-center font-black text-gray-900">{qty}</span>
+                        <button type="button" onClick={() => setQty(p, qty + 1)} disabled={qty >= p.stock} aria-label="Aumentar quantidade"
+                          className="w-9 h-10 bg-orange-500 hover:bg-orange-400 disabled:bg-gray-200 disabled:text-gray-400 text-white rounded-xl flex items-center justify-center cursor-pointer active:scale-95">
+                          <Plus className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Itens adicionados */}
+            {selected.length > 0 && (
+              <div className="mt-3 bg-orange-50 border border-orange-200 rounded-2xl p-3 space-y-2">
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-orange-700">
+                  Itens do pedido ({itemsCount})
+                </p>
+                {selected.map(({ product: p, quantity }) => (
+                  <div key={p.id} className="flex items-center gap-2 text-sm">
+                    <span className="flex-1 min-w-0 truncate font-bold text-gray-800">{quantity}x {p.name}</span>
+                    <span className="font-black text-[#0B3D91] shrink-0">{fmtBRL(productUnitPrice(p) * quantity)}</span>
+                    <button type="button" onClick={() => setQty(p, 0)} aria-label={`Remover ${p.name}`}
+                      className="p-1.5 text-red-500 hover:bg-red-100 rounded-lg cursor-pointer shrink-0">
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+                <div className="flex justify-between border-t border-orange-200 pt-2 font-black text-gray-900">
+                  <span>Total</span>
+                  <span className="text-[#0B3D91]">{fmtBRL(total)}</span>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Pagamento */}
+          <section className={cardClass}>
+            <h4 className="font-black text-gray-900 text-sm mb-3 flex items-center gap-2">
+              <Wallet className="w-4 h-4 text-emerald-600" /> Pagamento
+            </h4>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {MANUAL_PAYMENTS.map(method => (
+                <button
+                  key={method} type="button" onClick={() => setPaymentMethod(method)}
+                  className={`py-2.5 px-2 rounded-xl text-xs font-extrabold cursor-pointer transition-all active:scale-[0.98] ${
+                    paymentMethod === method
+                      ? 'bg-[#0B3D91] text-white shadow-md'
+                      : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                  }`}
+                >
+                  {method}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2 mt-3">
+              <button type="button" onClick={() => setPaid(true)}
+                className={`py-2.5 rounded-xl text-xs font-extrabold cursor-pointer ${paid ? 'bg-emerald-600 text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
+                ✓ Já pagou
+              </button>
+              <button type="button" onClick={() => setPaid(false)}
+                className={`py-2.5 rounded-xl text-xs font-extrabold cursor-pointer ${!paid ? 'bg-amber-500 text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
+                Ainda não pagou
+              </button>
+            </div>
+            <div className="mt-3">
+              <label className={labelClass} htmlFor="manual-note">Observação (opcional)</label>
+              <input id="manual-note" value={note} onChange={e => setNote(e.target.value)}
+                placeholder="Ex.: entregar depois das 18h, troco para R$ 100..."
+                className={inputClass} />
+            </div>
+          </section>
+
+          {error && (
+            <div className="bg-red-50 border border-red-300 text-red-700 font-bold text-sm rounded-2xl px-4 py-3 flex items-center gap-2" role="alert">
+              <AlertTriangle className="w-5 h-5 shrink-0" /> {error}
+            </div>
+          )}
+        </div>
+
+        {/* Rodapé fixo: total + salvar */}
+        <div className="sticky bottom-0 bg-white border-t border-gray-200 px-4 sm:px-6 py-3 flex items-center gap-3 rounded-b-3xl">
+          <div className="shrink-0">
+            <p className="text-[10px] font-extrabold uppercase tracking-wider text-gray-400">Total • {itemsCount} ite{itemsCount !== 1 ? 'ns' : 'm'}</p>
+            <p className="text-lg font-black text-[#0B3D91] leading-tight">{fmtBRL(total)}</p>
+          </div>
+          <button
+            type="button" onClick={() => void submit()} disabled={saving}
+            className="flex-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black py-3.5 rounded-2xl text-sm flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition-all"
+          >
+            <CheckCircle2 className="w-5 h-5" />
+            {saving ? 'Cadastrando...' : 'Cadastrar Pedido'}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -611,16 +977,28 @@ const OrderCard: React.FC<{
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-black text-gray-900">{orderNumber(order)}</span>
             <span className="bg-[#0B3D91] text-white text-[9px] font-black px-1.5 py-0.5 rounded uppercase">{channelLabel(order)}</span>
-            <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${statusBadge[order.status]}`}>{order.status === 'Enviado' ? 'Saiu para entregar' : 'Preparando'}</span>
+            <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${statusBadge[order.status]}`}>{order.status === 'Enviado' ? 'Saiu para entregar' : order.status === 'Entregue' ? 'Concluído' : 'Preparando'}</span>
             {order.paymentMethod === 'PIX' && (
               <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${order.pixConfirmed ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
                 {order.pixConfirmed ? '✓ PIX' : '⏳ PIX pendente'}
               </span>
             )}
           </div>
+          {(customerName(order) || customerPhone(order)) && (
+            <p className="text-xs font-bold text-gray-800 mt-1 flex items-center gap-1.5 flex-wrap">
+              <User className="w-3.5 h-3.5 text-[#0B3D91] shrink-0" />
+              {customerName(order)}
+              {customerPhone(order) && (
+                <span className="font-medium text-gray-500 flex items-center gap-1">
+                  <Phone className="w-3 h-3" /> {customerPhone(order)}
+                </span>
+              )}
+            </p>
+          )}
           <p className="text-[11px] text-gray-500 mt-1">
             {order.date} • {itemsCount} ite{itemsCount !== 1 ? 'ns' : 'm'}
             {order.paymentMethod ? ` • ${order.paymentMethod}` : ''}
+            {order.paymentStatus === 'paid' ? ' • ✓ pago' : ''}
           </p>
           {orderAddress(order) && (
             <p className="text-[11px] text-gray-500 flex items-center gap-1 mt-0.5">
@@ -670,6 +1048,7 @@ const OrderCard: React.FC<{
               <span>Valor total:</span>
               <span className="text-[#0B3D91]">{fmtBRL(order.total)}</span>
             </div>
+            {order.address?.note && <p className="text-gray-500">Observação: <strong>{order.address.note}</strong></p>}
             {order.couponCode && <p className="text-gray-500">Cupom usado: <strong>{order.couponCode}</strong></p>}
             {order.trackingCode && <p className="text-gray-500">Rastreio: <span className="font-mono">{order.trackingCode}</span></p>}
           </div>
@@ -795,8 +1174,19 @@ function HistoryModule({ orders, period, setPeriod, stats }: {
                       <span className="bg-[#0B3D91] text-white text-[9px] font-black px-1.5 py-0.5 rounded uppercase">{channelLabel(o)}</span>
                       <span className="bg-gray-100 text-gray-600 text-[9px] font-black px-1.5 py-0.5 rounded uppercase">{STATUS_LABEL[o.status]}</span>
                     </div>
+                    {(customerName(o) || customerPhone(o)) && (
+                      <p className="text-xs font-bold text-gray-800 mt-1 flex items-center gap-1.5 flex-wrap">
+                        <User className="w-3.5 h-3.5 text-[#0B3D91] shrink-0" />
+                        {customerName(o)}
+                        {customerPhone(o) && (
+                          <span className="font-medium text-gray-500 flex items-center gap-1">
+                            <Phone className="w-3 h-3" /> {customerPhone(o)}
+                          </span>
+                        )}
+                      </p>
+                    )}
                     <p className="text-[11px] text-gray-500 mt-1">
-                      {o.date}{o.paymentMethod ? ` • ${o.paymentMethod}` : ''} • {(o.items || []).reduce((a, i) => a + i.quantity, 0)} itens
+                      {o.date}{o.paymentMethod ? ` • ${o.paymentMethod}` : ''}{o.paymentStatus === 'paid' ? ' • ✓ pago' : ''} • {(o.items || []).reduce((a, i) => a + i.quantity, 0)} itens
                     </p>
                     {orderAddress(o) && (
                       <p className="text-[11px] text-gray-500 flex items-center gap-1 mt-0.5">

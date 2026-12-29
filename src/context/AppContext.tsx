@@ -19,6 +19,8 @@ import {
   clientGetProducts,
   clientGetOrders,
   clientAddOrder,
+  clientCreateManualOrder,
+  ManualOrderPayload,
   clientUpdateOrderStatus,
   clientUploadPixReceipt,
   clientConfirmPixPayment,
@@ -74,6 +76,8 @@ interface AppContextType {
   // Order Actions
   placeOrder: (paymentMethod: string, deliveryOption: string, addressId: string, appliedCoupon: string | null) => Promise<Order>;
   refreshOrders: () => Promise<Order[]>;
+  /** Cadastra pedido manual do PDV (admin): servidor recalcula e baixa estoque. */
+  addManualOrder: (payload: ManualOrderPayload) => Promise<Order>;
   validateCoupon: (code: string) => Promise<{ coupon: Coupon; subtotal: number; discount: number }> ;
   updateOrderStatus: (orderId: string, status: 'Pendente' | 'Preparando' | 'Enviado' | 'Entregue') => void;
   uploadPixReceipt: (orderId: string, base64Receipt: string) => Promise<void>;
@@ -411,6 +415,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : `Pedido ${serverOrder.id} confirmado no backend da Capitão Embalagens.`
     );
     clearCart();
+    return serverOrder;
+  };
+
+  const addManualOrder = async (payload: ManualOrderPayload): Promise<Order> => {
+    const serverOrder = await clientCreateManualOrder(payload);
+    setOrders(prev => [serverOrder, ...prev.filter(o => o.id !== serverOrder.id)]);
+    // Estoque baixou no servidor: reflete na hora e recarrega o catálogo.
+    setProducts(prev => prev.map(p => {
+      const item = payload.items.find(i => i.productId === p.id);
+      return item ? { ...p, stock: Math.max(0, p.stock - item.quantity) } : p;
+    }));
+    clientGetProducts()
+      .then(data => { if (data && data.length > 0) setProducts(data); })
+      .catch(() => {});
+    addNotification(
+      "Pedido cadastrado! 🧾",
+      `Pedido ${serverOrder.id} entrou na aba Preparando do PDV.`
+    );
     return serverOrder;
   };
 
@@ -882,6 +904,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       toggleFavorite,
       placeOrder,
       refreshOrders,
+      addManualOrder,
       validateCoupon,
       updateOrderStatus,
       uploadPixReceipt,

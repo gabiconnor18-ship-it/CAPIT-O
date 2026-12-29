@@ -402,6 +402,41 @@ export async function clientAddOrder(payload: PlaceOrderPayload): Promise<Order>
   return mapOrderFromDb(data);
 }
 
+export interface ManualOrderPayload {
+  channel: "balcao" | "delivery";
+  customerName: string;
+  customerPhone: string;
+  address: {
+    street: string;
+    number: string;
+    neighborhood: string;
+    city: string;
+    state: string;
+    zipCode: string;
+  };
+  paymentMethod: string;
+  paid: boolean;
+  note: string;
+  items: { productId: string; quantity: number }[];
+}
+
+/**
+ * Cadastra pedido manual do PDV (só admin) via POST /api/admin/orders.
+ * O servidor recalcula o total e baixa o estoque; sem fallback local.
+ * A resposta já vem no formato do GET /api/orders (camelCase).
+ */
+export async function clientCreateManualOrder(
+  payload: ManualOrderPayload
+): Promise<Order> {
+  const data = await safeFetchJson("/api/admin/orders", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!data?.id) throw new Error("Resposta inválida ao cadastrar o pedido.");
+  return data as Order;
+}
+
 /** PIX está ativo? (Mercado Pago configurado no servidor; sem chaves aqui.) */
 export async function clientGetPaymentConfig(): Promise<{
   pixEnabled: boolean;

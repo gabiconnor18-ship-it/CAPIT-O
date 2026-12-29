@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
 import {
   Product,
   CartItem,
@@ -11,7 +11,6 @@ import {
   SchoolListItem,
   GiftListItem,
   INITIAL_USER,
-  INITIAL_NOTIFICATIONS,
   INITIAL_SCHOOL_LIST,
   INITIAL_GIFT_LIST
 } from '../types';
@@ -194,7 +193,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Perfil vem da sessão do Supabase Auth; deslogado = visitante.
   const [user, setUser] = useState<User>(INITIAL_USER);
   
-  const [notifications, setNotifications] = useState<Notification[]>(INITIAL_NOTIFICATIONS);
+  // Notificações do cliente: SOMENTE promoções reais (produto com
+  // promoPrice válido e estoque). Nada de boas-vindas, carrinho, login etc.
+  // Promoções já vistas ficam marcadas neste aparelho para o badge não
+  // voltar a cada visita; promoção nova (ou preço novo) volta a avisar.
+  const [readPromoIds, setReadPromoIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('capi_promo_notifications_read');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x: unknown) => typeof x === 'string') : [];
+    } catch { return []; }
+  });
+  const notifications: Notification[] = useMemo(() => products
+    .filter(p => p.promoPrice !== undefined && p.promoPrice > 0 && p.promoPrice < p.price && p.stock > 0)
+    .map(p => {
+      const id = `promo-${p.id}-${p.promoPrice}`;
+      const pct = Math.round(((p.price - (p.promoPrice as number)) / p.price) * 100);
+      return {
+        id,
+        title: `Promoção: ${p.name}`,
+        description: `De R$ ${p.price.toFixed(2).replace('.', ',')} por R$ ${(p.promoPrice as number).toFixed(2).replace('.', ',')}${pct > 0 ? ` (${pct}% off)` : ''}.`,
+        timestamp: 'Em promoção agora',
+        read: readPromoIds.includes(id),
+      };
+    }), [products, readPromoIds]);
   
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
     { id: "chat-1", sender: "support", text: "Olá! Seja bem-vindo ao Atendimento da Capitão Embalagens. Como posso te ajudar hoje?", timestamp: "" }
@@ -566,22 +588,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
-  // Notifications
-  const addNotification = (title: string, description: string) => {
-    setNotifications(prev => [
-      {
-        id: `not-${Date.now()}`,
-        title,
-        description,
-        timestamp: new Date().toISOString().replace('T', ' ').substring(0, 16),
-        read: false
-      },
-      ...prev
-    ]);
-  };
-
+  // Notifications: só promoção real entra no sino (ver derivação acima).
+  // Ações do dia a dia (carrinho, login, perfil...) NÃO geram notificação;
+  // addNotification é mantido como no-op para compatibilidade das chamadas.
+  const addNotification = (_title: string, _description: string) => {};
   const markNotificationsAsRead = () => {
-    setNotifications(prev => prev.map(n => ({ ...n, read: true })));
+    setReadPromoIds(prev => {
+      const next = Array.from(new Set([...prev, ...notifications.map(n => n.id)]));
+      try { localStorage.setItem('capi_promo_notifications_read', JSON.stringify(next)); } catch {}
+      return next;
+    });
   };
 
   // Chat support

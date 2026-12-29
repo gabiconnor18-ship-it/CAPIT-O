@@ -178,7 +178,7 @@ function AppContent() {
               )}
 
               {/* Main Web dashboard content area */}
-              <div className="max-w-7xl mx-auto px-4 py-6 flex-1 w-full text-left">
+              <div className={`max-w-7xl mx-auto px-4 py-6 flex-1 w-full text-left ${!lgpdAccepted ? "pb-36 md:pb-32" : ""}`}>
                 <div className="space-y-4">
                   {customerScreen === 'home' && (
                     <CustomerHome 
@@ -224,7 +224,10 @@ function AppContent() {
                 </div>
               </footer>
 
-              {/* Web Desk persistent floating helper tray */}
+              {/* Chat flutuante: fora do carrinho/checkout para não sobrepor
+                  itens nem o botão de prosseguir. No carrinho, o acesso ao
+                  atendimento continua no topo e no rodapé. */}
+              {customerScreen !== 'cart' && (
               <div className="fixed bottom-6 left-6 z-40 hidden md:flex items-center gap-2">
                 <button 
                   onClick={() => setActiveExtra('chat')}
@@ -234,6 +237,7 @@ function AppContent() {
                   Atendimento Online Chat
                 </button>
               </div>
+              )}
             </div>
           </motion.div>
         </AnimatePresence>

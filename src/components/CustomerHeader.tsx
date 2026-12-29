@@ -107,7 +107,7 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
             <div className="relative">
               <button 
                 onClick={handleOpenNotif}
-                className="p-2.5 min-h-11 min-w-11 rounded-xl hover:bg-white/10 transition-all cursor-pointer relative text-blue-100 hover:text-white" aria-label="Abrir notificações"
+                className="p-2.5 min-h-11 min-w-11 rounded-xl hover:bg-white/10 transition-all cursor-pointer relative text-blue-100 hover:text-white" aria-label="Abrir promoções"
               >
                 <Bell className="w-5 h-5" />
                 {unreadNotifs > 0 && (
@@ -266,7 +266,7 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
               <div className="p-4 border-b border-gray-100 dark:border-gray-800 bg-blue-700 text-white flex justify-between items-center shrink-0">
                 <div className="flex items-center gap-2">
                   <Bell className="w-5 h-5 text-amber-300" />
-                  <h3 className="font-bold text-base">Notificações</h3>
+                  <h3 className="font-bold text-base">Promoções</h3>
                 </div>
                 <button 
                   onClick={() => setShowNotifDrawer(false)}
@@ -280,7 +280,7 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
                 {notifications.length === 0 ? (
                   <div className="text-center py-10 text-gray-400 dark:text-gray-500">
                     <Bell className="w-12 h-12 mx-auto mb-2 opacity-30" />
-                    <p className="text-sm">Nenhuma notificação por aqui.</p>
+                    <p className="text-sm">Nenhuma promoção no momento.</p>
                   </div>
                 ) : (
                   notifications.map(notif => (
@@ -304,7 +304,7 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
                   onClick={() => setShowNotifDrawer(false)}
                   className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline"
                 >
-                  Fechar Central de Alertas
+                  Fechar
                 </button>
               </div>
             </motion.div>

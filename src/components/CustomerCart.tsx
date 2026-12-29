@@ -309,7 +309,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
             <div className="lg:col-span-2 space-y-4">
               <h2 className="text-base sm:text-lg font-semibold text-gray-900 dark:text-white tracking-tight flex items-center gap-2">
                 <ShoppingCart className="w-5 h-5 text-[#1565C0]" />
-                Seu Carrinho ({cart.length} {cart.length === 1 ? 'item' : 'itens'})
+                Seu Carrinho ({cart.reduce((acc, item) => acc + item.quantity, 0)} {cart.reduce((acc, item) => acc + item.quantity, 0) === 1 ? 'item' : 'itens'})
               </h2>
 
               {cart.length === 0 ? (

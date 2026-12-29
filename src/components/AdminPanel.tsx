@@ -1,13 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import type { ManualOrderPayload } from '../supabase';
+import type { ManualOrderPayload, AdminChatConversation, ChatApiMessage } from '../supabase';
+import {
+  clientAdminChatList, clientAdminChatConversation,
+  clientAdminChatReply, clientAdminChatMarkRead,
+} from '../supabase';
 import { Product, Order, CATEGORIES } from '../types';
 import {
   Home, MonitorSmartphone, History, CircleDollarSign, FileBarChart, Wallet,
   Package, Boxes, CheckCircle2, Clock, FileText, Pencil, Plus, Trash2, X,
   Search, Download, ShieldCheck, LogOut, AlertTriangle, ArrowUpDown, Menu,
   DollarSign, ShoppingBag, Receipt, PackageCheck, RefreshCw, Eye, MapPin,
-  ChevronRight, Store, Bike, Minus, User, Phone,
+  ChevronRight, Store, Bike, Minus, User, Phone, MessageCircle, Send, ArrowLeft,
 } from 'lucide-react';
 
 /**
@@ -19,7 +23,7 @@ import {
  * Usado SOMENTE pelo app de administração — nunca pelo app do cliente.
  */
 
-type ModuleId = 'home' | 'pdv' | 'history' | 'billing' | 'reports' | 'finance' | 'catalog' | 'stock';
+type ModuleId = 'home' | 'pdv' | 'history' | 'billing' | 'reports' | 'finance' | 'catalog' | 'stock' | 'chat';
 type PeriodId = 'today' | '7d' | '30d' | 'month' | 'all';
 
 const PERIODS: { id: PeriodId; label: string }[] = [
@@ -193,6 +197,20 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
   const [period, setPeriod] = useState<PeriodId>('today');
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuSearch, setMenuSearch] = useState('');
+  const [chatUnread, setChatUnread] = useState(0);
+
+  // Badge de atendimento: mensagens de cliente ainda não lidas.
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      clientAdminChatList()
+        .then(data => { if (!cancelled) setChatUnread(data.unreadTotal); })
+        .catch(() => { /* sem tabela/rede: badge fica zerado */ });
+    };
+    load();
+    const timer = setInterval(load, 30000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, []);
 
   const periodOrders = useMemo(() => filterByPeriod(orders, period), [orders, period]);
   const soldRows = useMemo(() => aggregateSold(periodOrders), [periodOrders]);
@@ -220,6 +238,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
       { id: 'billing', label: 'Faturamento Diário', icon: <CircleDollarSign className="w-4 h-4" /> },
     ]},
     { title: 'Gestão', items: [
+      { id: 'chat', label: 'Atendimento', icon: <MessageCircle className="w-4 h-4" />, badge: chatUnread },
       { id: 'reports', label: 'Relatórios e Gestão', icon: <FileBarChart className="w-4 h-4" /> },
       { id: 'finance', label: 'Financeiro', icon: <Wallet className="w-4 h-4" /> },
     ]},
@@ -301,7 +320,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
   const titles: Record<ModuleId, string> = {
     home: 'Início', pdv: 'PDV - Frente de Caixa', history: 'Histórico de Pedidos',
     billing: 'Faturamento Diário', reports: 'Relatórios e Gestão', finance: 'Financeiro',
-    catalog: 'Catálogo de produtos', stock: 'Estoque',
+    catalog: 'Catálogo de produtos', stock: 'Estoque', chat: 'Atendimento',
   };
 
   return (
@@ -377,6 +396,9 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
           )}
           {module === 'stock' && (
             <StockModule products={products} updateProduct={updateProduct} onGoCatalog={() => go('catalog')} />
+          )}
+          {module === 'chat' && (
+            <ChatModule onUnreadChange={setChatUnread} />
           )}
         </main>
       </div>
@@ -2034,6 +2056,245 @@ function ReportsModule({ orders, soldRows, period }: {
           >
             <Download className="w-4 h-4" /> Baixar CSV de pedidos
           </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- Atendimento: chat cliente <-> loja ---------------- */
+
+function fmtChatTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const today = new Date();
+  const sameDay = d.toDateString() === today.toDateString();
+  return sameDay
+    ? d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+    : d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }) +
+      ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+}
+
+function ChatModule({ onUnreadChange }: { onUnreadChange: (n: number) => void }) {
+  const [conversations, setConversations] = useState<AdminChatConversation[]>([]);
+  const [available, setAvailable] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatApiMessage[]>([]);
+  const [reply, setReply] = useState('');
+  const [sending, setSending] = useState(false);
+  const endRef = useRef<HTMLDivElement>(null);
+
+  const loadList = async () => {
+    try {
+      const data = await clientAdminChatList();
+      setConversations(data.conversations);
+      setAvailable(data.available);
+      onUnreadChange(data.unreadTotal);
+      setError('');
+    } catch {
+      setError('Não foi possível carregar as conversas agora.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openConversation = async (conversationId: string) => {
+    setSelectedId(conversationId);
+    try {
+      const data = await clientAdminChatConversation(conversationId);
+      setMessages(data.messages);
+      setAvailable(data.available);
+      // Abrir marca como lida no servidor; reflete na lista/badge.
+      setConversations(prev => prev.map(c =>
+        c.conversationId === conversationId ? { ...c, unread: 0 } : c));
+      void loadList();
+    } catch {
+      setError('Não foi possível abrir esta conversa agora.');
+    }
+  };
+
+  useEffect(() => {
+    void loadList();
+    const timer = setInterval(() => { void loadList(); }, 15000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, selectedId]);
+
+  const sendReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = reply.trim().slice(0, 1000);
+    if (!text || !selectedId || sending) return;
+    setSending(true);
+    setError('');
+    try {
+      const saved = await clientAdminChatReply(selectedId, text);
+      setMessages(prev => [...prev, saved]);
+      setReply('');
+      void loadList();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível enviar a resposta.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const markRead = async (conversationId: string) => {
+    try {
+      await clientAdminChatMarkRead(conversationId);
+      void loadList();
+    } catch {
+      setError('Não foi possível marcar como lida agora.');
+    }
+  };
+
+  const selected = conversations.find(c => c.conversationId === selectedId) || null;
+
+  if (!available) {
+    return (
+      <div className="bg-white rounded-2xl border border-amber-200 shadow-xs p-6 text-left">
+        <h3 className="font-extrabold text-gray-900 flex items-center gap-2">
+          <MessageCircle className="w-5 h-5 text-orange-500" /> Atendimento ainda não ativado no banco
+        </h3>
+        <p className="text-sm text-gray-500 mt-2 leading-relaxed">
+          O chat da loja continua respondendo automaticamente, mas as conversas
+          ainda não estão sendo gravadas. Execute o arquivo <strong>CHAT_ADMIN.sql</strong> no
+          SQL Editor do Supabase para ativar a caixa de atendimento aqui.
+        </p>
+        <button type="button" onClick={() => void loadList()}
+          className="mt-4 bg-[#0B3D91] hover:bg-blue-800 text-white font-extrabold px-4 py-2.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer">
+          <RefreshCw className="w-4 h-4" /> Verificar de novo
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      {error && (
+        <p className="bg-red-50 border border-red-200 text-red-700 text-xs font-bold rounded-xl px-3 py-2.5" role="alert">{error}</p>
+      )}
+      <div className="grid grid-cols-1 md:grid-cols-[320px_1fr] gap-3 items-start">
+        {/* Lista de conversas (no celular some quando uma conversa está aberta) */}
+        <div className={`bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden ${selectedId ? 'hidden md:block' : ''}`}>
+          <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100">
+            <p className="text-sm font-extrabold text-gray-900">Conversas</p>
+            <button type="button" onClick={() => void loadList()} aria-label="Atualizar conversas"
+              className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-500 cursor-pointer">
+              <RefreshCw className="w-4 h-4" />
+            </button>
+          </div>
+          {loading && <p className="px-4 py-6 text-xs text-gray-400">Carregando conversas…</p>}
+          {!loading && conversations.length === 0 && (
+            <p className="px-4 py-6 text-xs text-gray-400 leading-relaxed">
+              Nenhuma conversa ainda. Quando um cliente mandar mensagem no chat da loja, ela aparece aqui.
+            </p>
+          )}
+          <ul className="divide-y divide-gray-50 max-h-[70vh] overflow-y-auto">
+            {conversations.map(c => (
+              <li key={c.conversationId}>
+                <button type="button" onClick={() => void openConversation(c.conversationId)}
+                  className={`w-full text-left px-4 py-3 hover:bg-blue-50/60 cursor-pointer ${selectedId === c.conversationId ? 'bg-blue-50' : ''}`}>
+                  <span className="flex items-center gap-2">
+                    <span className="flex-1 min-w-0 font-extrabold text-[13px] text-gray-900 truncate">
+                      {c.customerName || c.customerEmail || 'Visitante'}
+                    </span>
+                    <span className="text-[10px] text-gray-400 shrink-0">{fmtChatTime(c.lastAt)}</span>
+                    {c.unread > 0 && (
+                      <span className="bg-red-500 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full shrink-0">{c.unread}</span>
+                    )}
+                  </span>
+                  {c.customerName && c.customerEmail && (
+                    <span className="block text-[11px] text-gray-400 truncate">{c.customerEmail}</span>
+                  )}
+                  <span className={`block text-xs truncate mt-0.5 ${c.unread > 0 ? 'font-bold text-gray-800' : 'text-gray-500'}`}>
+                    {c.lastSender === 'admin' ? 'Loja: ' : c.lastSender === 'sistema' ? 'Automático: ' : ''}{c.lastMessage}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        {/* Conversa aberta */}
+        <div className={`bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden flex-col ${selectedId ? 'flex' : 'hidden md:flex'}`}>
+          {!selectedId ? (
+            <p className="px-6 py-16 text-center text-sm text-gray-400">
+              Selecione uma conversa para ver as mensagens e responder como a loja.
+            </p>
+          ) : (
+            <>
+              <div className="flex items-center gap-2 px-4 py-3 border-b border-gray-100">
+                <button type="button" onClick={() => setSelectedId(null)} aria-label="Voltar às conversas"
+                  className="md:hidden p-1.5 rounded-lg hover:bg-gray-100 text-gray-500 cursor-pointer">
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
+                <div className="flex-1 min-w-0">
+                  <p className="font-extrabold text-sm text-gray-900 truncate">
+                    {selected?.customerName || selected?.customerEmail || 'Visitante'}
+                  </p>
+                  {selected?.customerEmail && (
+                    <p className="text-[11px] text-gray-400 truncate">{selected.customerEmail}</p>
+                  )}
+                </div>
+                <button type="button" onClick={() => void markRead(selectedId)}
+                  className="text-[11px] font-extrabold text-[#0B3D91] hover:bg-blue-50 px-2.5 py-1.5 rounded-lg cursor-pointer shrink-0">
+                  Marcar lida
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto space-y-2.5 px-4 py-4 max-h-[55vh] min-h-[280px] bg-gray-50/60">
+                {messages.length === 0 && (
+                  <p className="text-xs text-gray-400 text-center py-8">Sem mensagens nesta conversa.</p>
+                )}
+                {messages.map(m => {
+                  const fromCustomer = m.sender === 'cliente';
+                  return (
+                    <div key={m.id} className={`flex ${fromCustomer ? 'justify-start' : 'justify-end'}`}>
+                      <div className={`max-w-[85%] space-y-0.5 ${fromCustomer ? 'text-left' : 'text-right'}`}>
+                        <span className={`text-[9px] font-black uppercase tracking-wide block px-1 ${m.sender === 'admin' ? 'text-orange-600' : 'text-gray-400'}`}>
+                          {m.sender === 'admin' ? 'Loja' : m.sender === 'sistema' ? 'Resposta automática' : (m.customerName || 'Cliente')}
+                        </span>
+                        <div className={`p-2.5 rounded-2xl text-[13px] leading-relaxed whitespace-pre-wrap ${
+                          fromCustomer
+                            ? 'bg-white border border-gray-200 text-gray-800 rounded-tl-none'
+                            : m.sender === 'admin'
+                              ? 'bg-orange-500 text-white rounded-tr-none'
+                              : 'bg-blue-100 text-gray-700 rounded-tr-none'
+                        }`}>
+                          {m.text}
+                        </div>
+                        <span className="text-[9px] text-gray-400 block px-1">{fmtChatTime(m.createdAt)}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+                <div ref={endRef} />
+              </div>
+
+              <form onSubmit={sendReply} className="border-t border-gray-100 p-3 flex gap-2">
+                <label className="sr-only" htmlFor="admin-chat-reply">Responder como a loja</label>
+                <input
+                  id="admin-chat-reply"
+                  type="text"
+                  maxLength={1000}
+                  placeholder="Responder como a loja…"
+                  value={reply}
+                  onChange={e => setReply(e.target.value)}
+                  className="flex-1 min-w-0 min-h-11 bg-white border border-gray-300 px-3.5 py-2.5 rounded-2xl text-sm text-gray-900 placeholder-gray-400 caret-orange-500 focus:ring-2 focus:ring-orange-400/50 outline-none"
+                />
+                <button type="submit" disabled={!reply.trim() || sending} aria-label="Enviar resposta"
+                  className="min-h-11 min-w-11 flex items-center justify-center bg-orange-500 hover:bg-orange-400 disabled:bg-gray-200 disabled:text-gray-400 text-white p-2.5 rounded-2xl cursor-pointer shrink-0">
+                  <Send className="w-4 h-4" />
+                </button>
+              </form>
+            </>
+          )}
         </div>
       </div>
     </div>

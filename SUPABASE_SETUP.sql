@@ -893,3 +893,34 @@ on conflict (code) do nothing;
 -- Authentication > Users no painel do Supabase):
 -- insert into public.admins (user_id) values ('00000000-0000-0000-0000-000000000000')
 -- on conflict (user_id) do nothing;
+
+-- ----------------------------------------------------------------------------
+-- 7. Atendimento/chat (mesmo conteúdo de CHAT_ADMIN.sql, para instalações
+--    novas). RLS fechada, sem policies: cliente não acessa direto pelo
+--    Supabase; tudo passa pelo backend com service_role.
+-- ----------------------------------------------------------------------------
+create extension if not exists pgcrypto;
+
+create table if not exists public.chat_messages (
+  id              uuid primary key default gen_random_uuid(),
+  conversation_id uuid not null,
+  sender          text not null check (sender in ('cliente', 'admin', 'sistema')),
+  customer_name   text,
+  customer_email  text,
+  message         text not null check (char_length(message) between 1 and 2000),
+  lida_admin      boolean not null default false,
+  lida_cliente    boolean not null default false,
+  created_at      timestamptz not null default now()
+);
+
+create index if not exists chat_messages_conversation_created_idx
+  on public.chat_messages (conversation_id, created_at);
+
+create index if not exists chat_messages_unread_admin_idx
+  on public.chat_messages (created_at desc)
+  where sender = 'cliente' and lida_admin = false;
+
+alter table public.chat_messages enable row level security;
+
+revoke all on table public.chat_messages from public, anon, authenticated;
+grant select, insert, update, delete on table public.chat_messages to service_role;

@@ -24,7 +24,9 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
     toggleGiftListReservation, 
     addGiftItem,
     chatMessages,
+    chatTyping,
     sendChatMessage,
+    refreshChatHistory,
     products,
     addToCart,
     whatsappNumber,
@@ -54,7 +56,17 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
     if (activeView === 'chat') {
       chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [chatMessages, activeView]);
+  }, [chatMessages, chatTyping, activeView]);
+
+  // Atendimento: ao abrir, carrega o histórico da conversa e busca respostas
+  // novas da loja a cada 15s — só enquanto o chat estiver aberto.
+  useEffect(() => {
+    if (activeView !== 'chat') return;
+    void refreshChatHistory();
+    const timer = setInterval(() => { void refreshChatHistory(); }, 15000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeView]);
 
   // Scanner laser animation simulation
   useEffect(() => {
@@ -105,7 +117,7 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
         initial={{ opacity: 0, scale: 0.95, y: 15 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.95, y: 15 }}
-        className="bg-white dark:bg-gray-900 w-full max-w-lg rounded-3xl shadow-2xl border border-gray-150 dark:border-gray-800 flex flex-col max-h-[85vh] overflow-hidden text-left"
+        className="relative z-10 bg-white dark:bg-gray-900 w-full max-w-lg rounded-3xl shadow-2xl border border-gray-200 dark:border-gray-800 flex flex-col max-h-[85dvh] overflow-hidden text-left"
       >
         {/* HEADER SECTION */}
         <div className="p-4 border-b border-gray-100 dark:border-gray-800 bg-blue-700 text-white flex justify-between items-center shrink-0">
@@ -126,9 +138,10 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
               <p className="text-[10px] text-blue-200">Ajuda para comprar na loja</p>
             </div>
           </div>
-          <button 
+          <button
             onClick={onClose}
-            className="p-1.5 rounded-full hover:bg-white/10 text-white cursor-pointer"
+            aria-label="Fechar"
+            className="min-h-11 min-w-11 flex items-center justify-center rounded-full hover:bg-white/10 text-white cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -150,12 +163,12 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
                 <input id="school-item-qty" type="number" min={1} max={99} value={newSchoolQty} onChange={(e)=>setNewSchoolQty(Math.max(1, Math.min(99, Number(e.target.value)||1)))} className="w-20 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 px-3 py-2.5 rounded-xl text-sm text-gray-900 dark:text-white outline-none" />
                 <button type="submit" className="min-h-11 bg-blue-700 hover:bg-blue-800 text-white font-bold px-4 rounded-xl text-xs cursor-pointer">Adicionar</button>
               </form>
-              <div className="space-y-2.5 bg-gray-50 dark:bg-gray-900/40 p-4 rounded-2xl border border-gray-150 dark:border-gray-850">
+              <div className="space-y-2.5 bg-gray-50 dark:bg-gray-900/40 p-4 rounded-2xl border border-gray-200 dark:border-gray-850">
                 <h4 className="text-xs font-black text-gray-800 dark:text-white uppercase">Minha lista ({schoolList.length} {schoolList.length===1?'item':'itens'})</h4>
                 {schoolList.length===0 ? <p className="text-xs text-gray-500 dark:text-gray-400 py-4 text-center">Sua lista está vazia. Adicione o primeiro item acima.</p> : (
                 <div className="space-y-2 max-h-48 overflow-y-auto">
                   {schoolList.map(item => (
-                    <button type="button" key={item.id} onClick={() => toggleSchoolListItem(item.id)} aria-pressed={item.addedToCart} className="w-full flex items-center justify-between p-2.5 bg-white dark:bg-gray-800 rounded-xl border border-gray-150 dark:border-gray-750 cursor-pointer text-xs text-left">
+                    <button type="button" key={item.id} onClick={() => toggleSchoolListItem(item.id)} aria-pressed={item.addedToCart} className="w-full flex items-center justify-between p-2.5 bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 cursor-pointer text-xs text-left">
                       <span className="flex items-center gap-2.5">
                         {item.addedToCart ? <CheckSquare className="w-4 h-4 text-emerald-600 shrink-0" /> : <Square className="w-4 h-4 text-gray-400 shrink-0" />}
                         <span className={`font-semibold ${item.addedToCart ? 'line-through text-gray-400' : 'text-gray-800 dark:text-gray-200'}`}>{item.quantity}x {item.name}</span>
@@ -176,7 +189,7 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
           {activeView === 'gift_list' && (
             <div className="space-y-4">
               {/* Creator Form */}
-              <form onSubmit={handleCreateGift} className="p-3.5 bg-gray-50 dark:bg-gray-800/50 rounded-2xl border border-gray-150 dark:border-gray-800 space-y-2.5">
+              <form onSubmit={handleCreateGift} className="p-3.5 bg-gray-50 dark:bg-gray-800/50 rounded-2xl border border-gray-200 dark:border-gray-800 space-y-2.5">
                 <h4 className="text-xs font-black text-gray-800 dark:text-white uppercase tracking-tight flex items-center gap-1">
                   <span>➕</span> Cadastrar Desejo de Presente
                 </h4>
@@ -214,7 +227,7 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
                   {giftList.map(item => (
                     <div 
                       key={item.id}
-                      className="p-3 bg-white dark:bg-gray-850 rounded-xl border border-gray-150 dark:border-gray-750 text-xs flex justify-between items-center"
+                      className="p-3 bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 text-xs flex justify-between items-center"
                     >
                       <div className="text-left space-y-0.5">
                         <p className="font-extrabold text-gray-800 dark:text-white flex items-center gap-1.5">
@@ -281,7 +294,7 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
                     Simular Leitura de Produto Aleatório
                   </button>
                 ) : (
-                  <div className="p-3 bg-gray-50 dark:bg-gray-850 rounded-2xl border border-gray-150 dark:border-gray-750 text-left flex items-center justify-between gap-3 animate-fade-in">
+                  <div className="p-3 bg-gray-50 dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 text-left flex items-center justify-between gap-3 animate-fade-in">
                     {scanResult && (
                       <>
                         <img 
@@ -357,12 +370,15 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
                       className={`flex gap-2 max-w-[85%] ${isSupport ? 'mr-auto text-left' : 'ml-auto flex-row-reverse text-right'}`}
                     >
                       <span className="text-base leading-none select-none shrink-0 mt-1">
-                        {isSupport ? "🦫" : "👤"}
+                        {msg.source === 'admin' ? "🏪" : isSupport ? "🦫" : "👤"}
                       </span>
                       <div className="space-y-0.5">
+                        <span className={`text-[9px] font-black uppercase tracking-wide block px-1 ${msg.source === 'admin' ? 'text-orange-600 dark:text-orange-400' : 'text-gray-400'}`}>
+                          {msg.authorLabel || (isSupport ? 'Capitão Capião' : 'Você')}
+                        </span>
                         <div className={`p-2.5 rounded-2xl text-xs ${
                           isSupport 
-                            ? 'bg-blue-50 dark:bg-blue-950/20 text-gray-850 dark:text-gray-200 border border-blue-100/20 rounded-tl-none' 
+                            ? 'bg-blue-50 dark:bg-blue-950/20 text-gray-800 dark:text-gray-200 border border-blue-100/20 rounded-tl-none' 
                             : 'bg-blue-700 text-white rounded-tr-none'
                         }`}>
                           <p className="leading-relaxed whitespace-pre-wrap">{msg.text}</p>
@@ -372,21 +388,33 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
                     </div>
                   );
                 })}
+                {chatTyping && (
+                  <div className="flex gap-2 max-w-[85%] mr-auto text-left" aria-live="polite">
+                    <span className="text-base leading-none select-none shrink-0 mt-1">🦫</span>
+                    <div className="p-2.5 rounded-2xl rounded-tl-none text-xs bg-blue-50 dark:bg-blue-950/20 text-gray-600 dark:text-gray-300 border border-blue-100/20">Digitando…</div>
+                  </div>
+                )}
                 <div ref={chatEndRef} />
               </div>
 
               {/* Typable messaging block */}
               <form onSubmit={handleSendChat} className="border-t border-gray-100 dark:border-gray-800 pt-3 flex gap-2 shrink-0">
+                <label className="sr-only" htmlFor="chat-input">Sua mensagem para o atendimento</label>
                 <input
+                  id="chat-input"
                   type="text"
-                  placeholder="Pergunte sobre frete, cashback, pagamentos..."
+                  autoFocus
+                  maxLength={1000}
+                  placeholder="Pergunte sobre produtos, entrega, pagamento..."
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
-                  className="flex-1 bg-gray-50 dark:bg-gray-850 border border-gray-200 dark:border-gray-700 px-3.5 py-2.5 rounded-2xl text-xs text-gray-900 dark:text-white placeholder-gray-400 focus:ring-1 focus:ring-blue-500 outline-none"
+                  className="flex-1 min-w-0 min-h-11 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 px-3.5 py-2.5 rounded-2xl text-sm text-gray-900 dark:text-white placeholder-gray-500 dark:placeholder-gray-400 caret-blue-700 dark:caret-amber-300 focus:ring-2 focus:ring-blue-500/40 outline-none"
                 />
                 <button
                   type="submit"
-                  className="bg-blue-700 hover:bg-blue-800 text-white p-2.5 rounded-2xl cursor-pointer"
+                  aria-label="Enviar mensagem"
+                  disabled={!chatInput.trim()}
+                  className="min-h-11 min-w-11 flex items-center justify-center bg-blue-700 hover:bg-blue-800 disabled:bg-gray-300 disabled:text-gray-600 disabled:cursor-not-allowed text-white p-2.5 rounded-2xl cursor-pointer shrink-0"
                 >
                   <Send className="w-4.5 h-4.5" />
                 </button>
@@ -396,7 +424,7 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
         </div>
 
         {/* WORKPLACE FOOTER info details */}
-        <div className="p-4 border-t border-gray-150 dark:border-gray-800 bg-gray-50 dark:bg-gray-850 shrink-0 text-center flex justify-between items-center text-[10px] text-gray-400">
+        <div className="p-4 border-t border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-800 shrink-0 text-center flex justify-between items-center text-[10px] text-gray-400">
           <span>Confira os dados antes de finalizar</span>
           <span>Capitão Embalagens</span>
         </div>

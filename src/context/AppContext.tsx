@@ -39,7 +39,9 @@ import {
   clientGetCoupons,
   clientCreateCoupon,
   clientUpdateCoupon,
-  clientDeleteCoupon
+  clientDeleteCoupon,
+  clientGetChatHistory,
+  ChatApiMessage
 } from '../supabase';
 
 interface AppContextType {
@@ -51,6 +53,7 @@ interface AppContextType {
   user: User;
   notifications: Notification[];
   chatMessages: ChatMessage[];
+  chatTyping: boolean;
   schoolList: SchoolListItem[];
   giftList: GiftListItem[];
   activeTheme: 'light' | 'dark';
@@ -89,8 +92,10 @@ interface AppContextType {
   addNotification: (title: string, description: string) => void;
   markNotificationsAsRead: () => void;
   
-  // Chat support
+  // Chat support / atendimento com a loja
   sendChatMessage: (text: string, sender: 'user' | 'support') => void;
+  /** Recarrega o histórico da conversa (respostas da loja entram aqui). */
+  refreshChatHistory: () => Promise<void>;
   
   // Settings / Admin control
   toggleTheme: () => void;
@@ -219,8 +224,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }), [products, readPromoIds]);
   
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
-    { id: "chat-1", sender: "support", text: "Olá! Seja bem-vindo ao Atendimento da Capitão Embalagens. Como posso te ajudar hoje?", timestamp: "" }
+    { id: "chat-1", sender: "support", text: "Olá! Seja bem-vindo ao Atendimento da Capitão Embalagens. Pergunte sobre produtos, entrega, pagamento, cupom ou cashback.", timestamp: "" }
   ]);
+  const [chatTyping, setChatTyping] = useState(false);
   
   const [schoolList, setSchoolList] = useState<SchoolListItem[]>(() => {
     return safeParseLocalStorage('capi_school_list_v2', INITIAL_SCHOOL_LIST);
@@ -600,68 +606,125 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  // Chat support
-  const sendChatMessage = (text: string, sender: 'user' | 'support') => {
-    const newMsg: ChatMessage = {
-      id: `chat-${Date.now()}`,
-      sender,
-      text,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    };
-    setChatMessages(prev => [...prev, newMsg]);
-
-    // Query server-side Gemini or rule-based fallback
-    if (sender === 'user') {
-      // Add a slight typing delay simulation
-      setTimeout(() => {
-        fetch('/api/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: text })
-        })
-        .then(res => {
-          if (!res.ok) throw new Error("Erro na rede ao chamar o chat");
-          return res.json();
-        })
-        .then(data => {
-          const replyMsg: ChatMessage = {
-            id: `chat-${Date.now() + 1}`,
-            sender: 'support',
-            text: data.text,
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-          };
-          setChatMessages(prev => [...prev, replyMsg]);
-        })
-        .catch(err => {
-          console.error("Erro ao conectar ao chatbot backend:", err);
-          // Fallback local response
-          const triggerAutoResponse = (userTxt: string) => {
-            const txt = userTxt.toLowerCase();
-            if (txt.includes('frete') || txt.includes('entrega')) {
-              return "No checkout: retirada sem custo de frete, entrega local por R$ 10,00 ou transportadora por R$ 19,90. O prazo é confirmado pela loja após o pedido, e você acompanha o status em Minha Conta.";
-            }
-            if (txt.includes('pagamento') || txt.includes('pix') || txt.includes('cartão')) {
-              return "No checkout você pode pagar via PIX pelo Mercado Pago (quando disponível, o QR Code aparece após finalizar) ou pagar na entrega/retirada.";
-            }
-            if (txt.includes('cupom') || txt.includes('desconto')) {
-              return "Se você tiver um código de cupom, digite no campo de cupom do carrinho: o sistema valida na hora e mostra o desconto.";
-            }
-            if (txt.includes('estojo') || txt.includes('caderno') || txt.includes('mochila')) {
-              return "Confira os produtos, preços e estoque no catálogo da loja. Se um item não aparecer, ele ainda não está cadastrado para venda.";
-            }
-            return "Posso ajudar com catálogo, entrega, pagamento, cupom e cashback. Para falar com a loja sobre um pedido específico, use os canais informados pela loja.";
-          };
-
-          const replyMsg: ChatMessage = {
-            id: `chat-${Date.now() + 1}`,
-            sender: 'support',
-            text: triggerAutoResponse(text),
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-          };
-          setChatMessages(prev => [...prev, replyMsg]);
+  // Atendimento: a conversa tem um id (uuid) guardado NESTE aparelho — é o
+  // segredo que liga o cliente ao histórico e às respostas da loja (admin).
+  // Só o id fica no navegador; as mensagens vivem no servidor.
+  const getChatConversationId = (): string => {
+    const KEY = 'capi_chat_conversation_id';
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    try {
+      const saved = localStorage.getItem(KEY);
+      if (saved && uuidRe.test(saved)) return saved;
+    } catch {}
+    const fresh = (typeof crypto !== 'undefined' && 'randomUUID' in crypto)
+      ? crypto.randomUUID()
+      : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+          const r = (Math.random() * 16) | 0;
+          return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
         });
-      }, 800);
+    try { localStorage.setItem(KEY, fresh); } catch {}
+    return fresh;
+  };
+
+  const mapChatApiMessage = (m: ChatApiMessage): ChatMessage => ({
+    id: m.id,
+    sender: m.sender === 'cliente' ? 'user' : 'support',
+    source: m.sender,
+    authorLabel: m.authorLabel,
+    text: m.text,
+    timestamp: m.createdAt
+      ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : '',
+  });
+
+  // Histórico + respostas novas da loja. Mescla por id, sem duplicar e sem
+  // apagar mensagens locais ainda não confirmadas pelo servidor.
+  const refreshChatHistory = async (): Promise<void> => {
+    try {
+      const { messages } = await clientGetChatHistory(getChatConversationId());
+      if (!messages.length) return;
+      const serverMessages = messages.map(mapChatApiMessage);
+      setChatMessages(prev => {
+        const serverIds = new Set(serverMessages.map(m => m.id));
+        const localOnly = prev.filter(m =>
+          m.id !== 'chat-1' && !serverIds.has(m.id) &&
+          !serverMessages.some(sm => sm.sender === m.sender && sm.text === m.text)
+        );
+        return [...serverMessages, ...localOnly];
+      });
+    } catch {
+      // Sem histórico (tabela ainda não criada/rede): chat segue como antes.
     }
+  };
+
+  // Chat support: nunca quebra a tela. Timeout + 1 retry em falha de rede/5xx;
+  // 429 vira aviso amigável; qualquer outra falha cai no fallback local útil.
+  // A mensagem e a resposta automática são gravadas na conversa do aparelho;
+  // a loja pode responder depois pelo painel e a resposta aparece aqui.
+  const sendChatMessage = (text: string, sender: 'user' | 'support') => {
+    const clean = text.trim().slice(0, 1000);
+    if (!clean) return;
+    const stamp = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const uid = () => `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const tempId = uid();
+    setChatMessages(prev => [...prev, { id: tempId, sender, source: sender === 'user' ? 'cliente' : 'sistema', authorLabel: sender === 'user' ? 'Você' : 'Capitão Capião', text: clean, timestamp: stamp() }]);
+    if (sender !== 'user') return;
+
+    const localFallback = (userTxt: string) => {
+      const txt = userTxt.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      if (/(frete|entrega|envio|retirada|prazo)/.test(txt)) return "No checkout: retirada sem custo de frete, entrega local por R$ 10,00 ou transportadora por R$ 19,90. O prazo é confirmado pela loja após o pedido, e você acompanha o status em Minha Conta.";
+      if (/(pagamento|pix|cartao|boleto|pagar)/.test(txt)) return "No checkout você pode pagar via PIX pelo Mercado Pago (quando disponível, o QR Code aparece após finalizar) ou pagar na entrega/retirada.";
+      if (/(cupom|desconto|promocao)/.test(txt)) return "Se você tiver um código de cupom, digite no campo de cupom do carrinho: o sistema valida na hora e mostra o desconto. Promoções de produto aparecem no sino da loja.";
+      if (/(cashback|fidelidade|pontos)/.test(txt)) return "Cada compra devolve 5% em cashback na sua conta, aplicado automaticamente no próximo carrinho. O saldo aparece no seu perfil.";
+      if (/(pedido|status|rastreio)/.test(txt)) return "Você acompanha o status do seu pedido em Minha Conta, no histórico de pedidos.";
+      return "Posso ajudar com produtos do catálogo, entrega, pagamento, cupom e cashback. Confira produtos, preços e estoque na busca da loja — se um item não aparecer, ele ainda não está cadastrado para venda.";
+    };
+
+    const askServer = async (attempt: number): Promise<{ text: string; messages: ChatApiMessage[] }> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      try {
+        // Bearer só se logado: servidor vincula nome/e-mail à conversa.
+        const session = await authGetSession().catch(() => null);
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+          },
+          body: JSON.stringify({ message: clean, conversationId: getChatConversationId() }),
+          signal: controller.signal,
+        });
+        if (res.status === 429) return { text: "Você mandou muitas mensagens seguidas. Aguarde um minutinho e tente de novo, por favor.", messages: [] };
+        if (!res.ok) throw new Error(`chat ${res.status}`);
+        const data = await res.json().catch(() => null);
+        if (!data || typeof data.text !== 'string' || !data.text.trim()) throw new Error('resposta vazia');
+        return { text: data.text, messages: Array.isArray(data.messages) ? data.messages : [] };
+      } catch (err) {
+        if (attempt < 1) return askServer(attempt + 1);
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    setChatTyping(true);
+    askServer(0)
+      .catch(() => ({ text: localFallback(clean), messages: [] as ChatApiMessage[] }))
+      .then(({ text: reply, messages }) => {
+        if (messages.length) {
+          // Servidor gravou: troca a mensagem temporária pelas reais.
+          const serverMessages = messages.map(mapChatApiMessage);
+          setChatMessages(prev => {
+            const rest = prev.filter(m => m.id !== tempId && m.id !== 'chat-1');
+            const known = new Set(rest.map(m => m.id));
+            return [...rest, ...serverMessages.filter(m => !known.has(m.id))];
+          });
+        } else {
+          setChatMessages(prev => [...prev, { id: uid(), sender: 'support', source: 'sistema', authorLabel: 'Capitão Capião', text: reply, timestamp: stamp() }]);
+        }
+      })
+      .finally(() => setChatTyping(false));
   };
 
   // Settings / Themes
@@ -1015,6 +1078,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       user,
       notifications,
       chatMessages,
+      chatTyping,
       schoolList,
       giftList,
       activeTheme,
@@ -1039,6 +1103,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addNotification,
       markNotificationsAsRead,
       sendChatMessage,
+      refreshChatHistory,
       toggleTheme,
       
       addProduct,

@@ -1519,6 +1519,110 @@ app.post("/api/webhooks/mercado-pago", async (req, res) => {
   }
 });
 
+
+// ---------------------------------------------------------------------------
+// CHAT/ATENDIMENTO — conversa cliente <-> loja (admin responde no painel)
+// Tabela public.chat_messages com RLS fechada: só este backend (service_role)
+// acessa. O conversation_id (uuid gerado no aparelho do cliente) é o segredo
+// da conversa: quem tem o id vê só aquela conversa; não há listagem pública.
+// Se a tabela ainda não existir (CHAT_ADMIN.sql não executado), tudo degrada:
+// a resposta automática continua e o histórico volta vazio/indisponível.
+// ---------------------------------------------------------------------------
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const isUuid = (v: unknown): v is string =>
+  typeof v === "string" && UUID_RE.test(v);
+
+type ChatSender = "cliente" | "admin" | "sistema";
+interface ChatRow {
+  id: string;
+  conversation_id: string;
+  sender: ChatSender;
+  customer_name: string | null;
+  customer_email: string | null;
+  message: string;
+  lida_admin: boolean;
+  lida_cliente: boolean;
+  created_at: string;
+}
+
+function publicChatMessage(row: ChatRow) {
+  return {
+    id: row.id,
+    conversationId: row.conversation_id,
+    sender: row.sender,
+    // Rótulo exibido no chat do cliente: resposta humana é da "Loja".
+    authorLabel:
+      row.sender === "admin" ? "Loja" : row.sender === "sistema" ? "Capitão Capião" : "Você",
+    customerName: row.customer_name,
+    customerEmail: row.customer_email,
+    text: row.message,
+    lidaAdmin: row.lida_admin,
+    lidaCliente: row.lida_cliente,
+    createdAt: row.created_at,
+  };
+}
+
+/** Insere mensagens do chat; retorna as linhas ou null se indisponível. */
+async function insertChatMessages(
+  rows: {
+    conversation_id: string;
+    sender: ChatSender;
+    customer_name?: string | null;
+    customer_email?: string | null;
+    message: string;
+    lida_admin: boolean;
+    lida_cliente: boolean;
+  }[]
+): Promise<ChatRow[] | null> {
+  if (!supabaseAdmin) return null;
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("chat_messages")
+      .insert(rows)
+      .select("*");
+    if (error) throw error;
+    return (data || []) as ChatRow[];
+  } catch (err) {
+    // Tabela ainda não criada ou banco fora: chat automático não pode quebrar.
+    console.error("Chat: não foi possível gravar a conversa:", err);
+    return null;
+  }
+}
+
+/**
+ * Identidade opcional do cliente logado (Bearer válido). Token inválido ou
+ * ausente = visitante; nunca derruba o chat. E-mail vem do token (não do
+ * corpo) e o nome, do perfil — sem confiar em nome/e-mail enviados soltos.
+ */
+async function optionalChatIdentity(
+  req: Request
+): Promise<{ name: string | null; email: string | null }> {
+  const header = req.headers.authorization || "";
+  const [scheme, token] = header.split(" ");
+  if (!supabaseAdmin || scheme !== "Bearer" || !token) {
+    return { name: null, email: null };
+  }
+  try {
+    const { data, error } = await supabaseAdmin.auth.getUser(token);
+    if (error || !data.user) return { name: null, email: null };
+    let name: string | null = null;
+    const { data: profile } = await supabaseAdmin
+      .from("customers")
+      .select("name")
+      .eq("id", data.user.id)
+      .maybeSingle();
+    if (profile?.name) name = cleanString(profile.name, 120);
+    if (!name) {
+      const metaName = (data.user.user_metadata as any)?.name;
+      name = cleanString(metaName, 120);
+    }
+    return { name, email: data.user.email ?? null };
+  } catch {
+    return { name: null, email: null };
+  }
+}
+
 // ---------------------------------------------------------------------------
 // CHAT DE SUPORTE (público, com rate limit e tamanho máximo)
 // ---------------------------------------------------------------------------
@@ -1530,6 +1634,18 @@ app.post("/api/chat", rateLimit(10, "chat"), async (req, res) => {
   if (!message) {
     return res.status(400).json({ error: "Mensagem é obrigatória." });
   }
+  // Conversa do aparelho: uuid válido ou gera um novo e devolve pro cliente
+  // guardar. Id malformado é erro do cliente, não vira conversa nova calada.
+  let conversationId: string;
+  if (req.body?.conversationId === undefined || req.body?.conversationId === null || req.body?.conversationId === "") {
+    conversationId = crypto.randomUUID();
+  } else if (isUuid(req.body.conversationId)) {
+    conversationId = req.body.conversationId;
+  } else {
+    return res.status(400).json({ error: "Conversa inválida." });
+  }
+  const identity = await optionalChatIdentity(req);
+  let reply: string | null = null;
 
   if (aiClient) {
     try {
@@ -1546,15 +1662,20 @@ Políticas e Informações Úteis da Loja:
 
 Responda à mensagem do usuário respeitando este contexto de forma concisa (máximo de 3 parágrafos).`;
 
-      const response = await aiClient.models.generateContent({
-        model: "gemini-3.5-flash",
-        contents: message,
-        config: { systemInstruction },
-      });
-      const reply =
+      // Timeout: IA lenta não pode deixar o cliente sem resposta — cai no fallback.
+      const response = await Promise.race([
+        aiClient.models.generateContent({
+          model: "gemini-3.5-flash",
+          contents: message,
+          config: { systemInstruction },
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("timeout do chat")), 12000)
+        ),
+      ]);
+      reply =
         response.text ||
         "Entendi perfeitamente! Como assistente virtual da Capitão Embalagens, estou aqui para ajudar.";
-      return res.json({ text: reply });
     } catch (geminiError) {
       console.error(
         "Erro interno ao chamar a API Gemini, acionando fallback inteligente:",
@@ -1563,28 +1684,234 @@ Responda à mensagem do usuário respeitando este contexto de forma concisa (má
     }
   }
 
-  // Fallback inteligente baseado em regras
-  const txt = message.toLowerCase();
-  let reply =
-    "Posso ajudar com catálogo, entrega, pagamento, cupom e cashback. Para um pedido específico, acompanhe o status em Minha Conta.";
-  if (txt.includes("frete") || txt.includes("entrega") || txt.includes("enviar") || txt.includes("envio")) {
-    reply =
-      "No checkout: retirada sem custo de frete, entrega local por R$ 10,00 ou transportadora por R$ 19,90. O prazo é confirmado pela loja após o pedido; acompanhe o status em Minha Conta.";
-  } else if (txt.includes("pagamento") || txt.includes("pix") || txt.includes("cartão") || txt.includes("boleto")) {
-    reply =
-      "No checkout você pode pagar via PIX pelo Mercado Pago (quando disponível, o QR Code aparece após finalizar o pedido) ou pagar na entrega/retirada.";
-  } else if (txt.includes("cupom") || txt.includes("desconto") || txt.includes("promoção")) {
-    reply =
-      "Se você tiver um código de cupom, digite no campo de cupom do carrinho: o sistema valida na hora e mostra o desconto antes de finalizar.";
-  } else if (txt.includes("cashback") || txt.includes("fidelidade") || txt.includes("pontos")) {
-    reply =
-      "Na Capitão Embalagens, cada compra que você faz te devolve 5% do valor em cashback na sua conta! Esse saldo é acumulado e se aplica de forma 100% automática no fechamento de qualquer carrinho posterior. O saldo aparece no seu perfil.";
-  } else if (txt.includes("caderno") || txt.includes("mochila") || txt.includes("estojo") || txt.includes("caneta") || txt.includes("lapis") || txt.includes("lápis")) {
-    reply =
-      "Você pode conferir os produtos disponíveis, preços e estoque direto no catálogo da loja. Se um item não aparecer lá, ele ainda não está cadastrado para venda.";
+  if (reply) {
+    const saved = await insertChatMessages([
+      { conversation_id: conversationId, sender: "cliente", customer_name: identity.name, customer_email: identity.email, message, lida_admin: false, lida_cliente: true },
+      { conversation_id: conversationId, sender: "sistema", message: reply.slice(0, 2000), lida_admin: true, lida_cliente: true },
+    ]);
+    return res.json({
+      text: reply,
+      conversationId,
+      saved: Boolean(saved),
+      messages: saved ? saved.map(publicChatMessage) : [],
+    });
   }
 
-  return res.json({ text: reply });
+  // Fallback inteligente baseado em regras (sem IA configurada ou IA fora):
+  // resposta útil e honesta, sem inventar WhatsApp, prazo, endereço ou produto.
+  const txt = message
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  reply =
+    "Posso ajudar com produtos do catálogo, entrega, pagamento, cupom e cashback. Confira produtos, preços e estoque na busca da loja — se um item não aparecer, ele ainda não está cadastrado para venda.";
+  if (/(^|\b)(oi|ola|bom dia|boa tarde|boa noite)\b/.test(txt)) {
+    reply =
+      "Olá! Seja bem-vindo à Capitão Embalagens. Pergunte sobre produtos, entrega, pagamento, cupom ou cashback que eu te ajudo.";
+  } else if (/(frete|entrega|envio|enviar|retirada|prazo|transportadora)/.test(txt)) {
+    reply =
+      "No checkout: retirada sem custo de frete, entrega local por R$ 10,00 ou transportadora por R$ 19,90. O prazo é confirmado pela loja após o pedido; acompanhe o status em Minha Conta.";
+  } else if (/(pagamento|pix|cartao|boleto|pagar|parcela)/.test(txt)) {
+    reply =
+      "No checkout você pode pagar via PIX pelo Mercado Pago (quando disponível, o QR Code aparece após finalizar o pedido) ou pagar na entrega/retirada.";
+  } else if (/(cupom|desconto|promocao|oferta)/.test(txt)) {
+    reply =
+      "Se você tiver um código de cupom, digite no campo de cupom do carrinho: o sistema valida na hora e mostra o desconto antes de finalizar. Promoções de produto aparecem no sino da loja.";
+  } else if (/(cashback|fidelidade|pontos|vantagens)/.test(txt)) {
+    reply =
+      "Cada compra devolve 5% do valor em cashback na sua conta, aplicado automaticamente no fechamento do próximo carrinho. O saldo aparece no seu perfil.";
+  } else if (/(pedido|status|rastreio|comprei|minha compra)/.test(txt)) {
+    reply =
+      "Você acompanha o status do seu pedido em Minha Conta, no histórico de pedidos. Se precisar de ajuda com um pedido específico, tenha o número dele em mãos ao falar com a loja.";
+  } else if (/(troca|devolu|reembolso|arrepend)/.test(txt)) {
+    reply =
+      "Para troca ou devolução, fale com a loja com o número do pedido em mãos — a equipe confirma as condições do seu caso. Não finalize uma nova compra antes dessa confirmação.";
+  } else if (/(horario|endereco|onde fica|loja fisica|telefone|whatsapp|contato|atendente|humano)/.test(txt)) {
+    reply =
+      "Este atendimento online ajuda com catálogo, entrega, pagamento, cupom e cashback. Horário, endereço de retirada e canais diretos são os informados pela loja no checkout e na sua conta — não tenho um número ou endereço confirmado para te passar aqui.";
+  } else if (/(obrigad|valeu|agradec)/.test(txt)) {
+    reply = "Por nada! Se precisar de mais alguma coisa sobre produtos, entrega ou pagamento, é só perguntar.";
+  }
+
+  const saved = await insertChatMessages([
+    { conversation_id: conversationId, sender: "cliente", customer_name: identity.name, customer_email: identity.email, message, lida_admin: false, lida_cliente: true },
+    { conversation_id: conversationId, sender: "sistema", message: (reply || "").slice(0, 2000), lida_admin: true, lida_cliente: true },
+  ]);
+  return res.json({
+    text: reply,
+    conversationId,
+    saved: Boolean(saved),
+    messages: saved ? saved.map(publicChatMessage) : [],
+  });
+});
+
+// Histórico da conversa do próprio cliente (só aquela; id é o segredo).
+// Polling leve do front com o chat aberto: limite generoso, mas com teto.
+app.get("/api/chat/messages", rateLimit(60, "chat-history"), async (req, res) => {
+  const conversationId = req.query.conversation_id;
+  if (!isUuid(conversationId)) {
+    return res.status(400).json({ error: "Conversa inválida." });
+  }
+  if (!supabaseAdmin) return res.json({ messages: [], available: false });
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("chat_messages")
+      .select("*")
+      .eq("conversation_id", conversationId)
+      .order("created_at", { ascending: true })
+      .limit(200);
+    if (error) throw error;
+    const rows = (data || []) as ChatRow[];
+    // Cliente viu as respostas da loja: marca lidas (best-effort).
+    if (rows.some(r => r.sender === "admin" && !r.lida_cliente)) {
+      await supabaseAdmin
+        .from("chat_messages")
+        .update({ lida_cliente: true })
+        .eq("conversation_id", conversationId)
+        .eq("sender", "admin")
+        .eq("lida_cliente", false);
+    }
+    return res.json({ messages: rows.map(publicChatMessage), available: true });
+  } catch (err) {
+    console.error("Chat: histórico indisponível:", err);
+    return res.json({ messages: [], available: false });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// ATENDIMENTO NO ADMIN (só admin): lista, conversa, responder, marcar lida
+// ---------------------------------------------------------------------------
+app.get("/api/admin/chat", ...adminOnly, rateLimit(60, "admin-chat"), async (_req, res) => {
+  if (!supabaseAdmin) return res.json({ conversations: [], available: false, unreadTotal: 0 });
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("chat_messages")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(1000);
+    if (error) throw error;
+    const byConversation = new Map<string, {
+      conversationId: string;
+      customerName: string | null;
+      customerEmail: string | null;
+      lastMessage: string;
+      lastSender: ChatSender;
+      lastAt: string;
+      unread: number;
+      total: number;
+    }>();
+    for (const row of (data || []) as ChatRow[]) {
+      let conv = byConversation.get(row.conversation_id);
+      if (!conv) {
+        conv = {
+          conversationId: row.conversation_id,
+          customerName: null,
+          customerEmail: null,
+          lastMessage: row.message,
+          lastSender: row.sender,
+          lastAt: row.created_at,
+          unread: 0,
+          total: 0,
+        };
+        byConversation.set(row.conversation_id, conv);
+      }
+      conv.total += 1;
+      if (row.sender === "cliente" && !row.lida_admin) conv.unread += 1;
+      if (!conv.customerName && row.customer_name) conv.customerName = row.customer_name;
+      if (!conv.customerEmail && row.customer_email) conv.customerEmail = row.customer_email;
+    }
+    const conversations = [...byConversation.values()].slice(0, 100);
+    return res.json({
+      conversations,
+      available: true,
+      unreadTotal: conversations.reduce((sum, c) => sum + c.unread, 0),
+    });
+  } catch (err) {
+    console.error("Admin chat: lista indisponível:", err);
+    return res.json({ conversations: [], available: false, unreadTotal: 0 });
+  }
+});
+
+app.get("/api/admin/chat/:conversation_id", ...adminOnly, rateLimit(60, "admin-chat"), async (req, res) => {
+  const conversationId = req.params.conversation_id;
+  if (!isUuid(conversationId)) {
+    return res.status(400).json({ error: "Conversa inválida." });
+  }
+  if (!supabaseAdmin) return res.json({ messages: [], available: false });
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("chat_messages")
+      .select("*")
+      .eq("conversation_id", conversationId)
+      .order("created_at", { ascending: true })
+      .limit(200);
+    if (error) throw error;
+    const rows = (data || []) as ChatRow[];
+    // Admin abriu a conversa: mensagens do cliente viram lidas.
+    if (rows.some(r => r.sender === "cliente" && !r.lida_admin)) {
+      await supabaseAdmin
+        .from("chat_messages")
+        .update({ lida_admin: true })
+        .eq("conversation_id", conversationId)
+        .eq("sender", "cliente")
+        .eq("lida_admin", false);
+      rows.forEach(r => { if (r.sender === "cliente") r.lida_admin = true; });
+    }
+    return res.json({ messages: rows.map(publicChatMessage), available: true });
+  } catch (err) {
+    console.error("Admin chat: conversa indisponível:", err);
+    return res.json({ messages: [], available: false });
+  }
+});
+
+app.post("/api/admin/chat/:conversation_id/reply", ...adminOnly, rateLimit(60, "admin-chat"), async (req, res) => {
+  const conversationId = req.params.conversation_id;
+  if (!isUuid(conversationId)) {
+    return res.status(400).json({ error: "Conversa inválida." });
+  }
+  const message = cleanString(req.body?.message, 1000);
+  if (!message) {
+    return res.status(400).json({ error: "Mensagem é obrigatória." });
+  }
+  const saved = await insertChatMessages([
+    { conversation_id: conversationId, sender: "admin", message, lida_admin: true, lida_cliente: false },
+  ]);
+  if (!saved || saved.length === 0) {
+    return res.status(503).json({
+      error: "Atendimento indisponível no momento. Verifique se a tabela do chat foi criada no banco.",
+    });
+  }
+  // Responder também marca as mensagens do cliente como lidas.
+  if (supabaseAdmin) {
+    await supabaseAdmin
+      .from("chat_messages")
+      .update({ lida_admin: true })
+      .eq("conversation_id", conversationId)
+      .eq("sender", "cliente")
+      .eq("lida_admin", false);
+  }
+  return res.status(201).json({ message: publicChatMessage(saved[0]) });
+});
+
+app.post("/api/admin/chat/:conversation_id/read", ...adminOnly, rateLimit(60, "admin-chat"), async (req, res) => {
+  const conversationId = req.params.conversation_id;
+  if (!isUuid(conversationId)) {
+    return res.status(400).json({ error: "Conversa inválida." });
+  }
+  if (!supabaseAdmin) return res.json({ ok: false, available: false });
+  try {
+    const { error } = await supabaseAdmin
+      .from("chat_messages")
+      .update({ lida_admin: true })
+      .eq("conversation_id", conversationId)
+      .eq("sender", "cliente")
+      .eq("lida_admin", false);
+    if (error) throw error;
+    return res.json({ ok: true, available: true });
+  } catch (err) {
+    console.error("Admin chat: marcar lida indisponível:", err);
+    return res.json({ ok: false, available: false });
+  }
 });
 
 // ---------------------------------------------------------------------------

@@ -127,6 +127,10 @@ export interface ChatMessage {
   sender: 'user' | 'support';
   text: string;
   timestamp: string;
+  /** Quem falou: cliente, loja (admin respondendo) ou resposta automática. */
+  source?: 'cliente' | 'admin' | 'sistema';
+  /** Rótulo exibido: "Você", "Loja" ou "Capitão Capião". */
+  authorLabel?: string;
 }
 
 export interface SchoolListItem {

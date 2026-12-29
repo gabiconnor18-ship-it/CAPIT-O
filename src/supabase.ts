@@ -663,3 +663,98 @@ export async function clientDeleteProduct(productId: string): Promise<boolean> {
 
   throw new Error("Produto não removido no servidor.");
 }
+
+// ----------------------------------------------------
+// ATENDIMENTO/CHAT (cliente <-> loja; admin responde no painel)
+// A tabela chat_messages tem RLS fechada: tudo passa pela API do backend.
+// ----------------------------------------------------
+export interface ChatApiMessage {
+  id: string;
+  conversationId: string;
+  sender: "cliente" | "admin" | "sistema";
+  authorLabel: string;
+  customerName: string | null;
+  customerEmail: string | null;
+  text: string;
+  lidaAdmin: boolean;
+  lidaCliente: boolean;
+  createdAt: string;
+}
+
+export interface AdminChatConversation {
+  conversationId: string;
+  customerName: string | null;
+  customerEmail: string | null;
+  lastMessage: string;
+  lastSender: "cliente" | "admin" | "sistema";
+  lastAt: string;
+  unread: number;
+  total: number;
+}
+
+/** Histórico da conversa do próprio cliente (id guardado no aparelho). */
+export async function clientGetChatHistory(
+  conversationId: string
+): Promise<{ messages: ChatApiMessage[]; available: boolean }> {
+  const data = await safeFetchJson(
+    `/api/chat/messages?conversation_id=${encodeURIComponent(conversationId)}`
+  );
+  return {
+    messages: Array.isArray(data?.messages) ? data.messages : [],
+    available: data?.available !== false,
+  };
+}
+
+/** Admin: lista de conversas com não lidas (badge do menu). */
+export async function clientAdminChatList(): Promise<{
+  conversations: AdminChatConversation[];
+  available: boolean;
+  unreadTotal: number;
+}> {
+  const data = await safeFetchJson("/api/admin/chat");
+  return {
+    conversations: Array.isArray(data?.conversations) ? data.conversations : [],
+    available: data?.available !== false,
+    unreadTotal: Number(data?.unreadTotal || 0),
+  };
+}
+
+/** Admin: abre uma conversa (marca mensagens do cliente como lidas). */
+export async function clientAdminChatConversation(
+  conversationId: string
+): Promise<{ messages: ChatApiMessage[]; available: boolean }> {
+  const data = await safeFetchJson(
+    `/api/admin/chat/${encodeURIComponent(conversationId)}`
+  );
+  return {
+    messages: Array.isArray(data?.messages) ? data.messages : [],
+    available: data?.available !== false,
+  };
+}
+
+/** Admin: responde na conversa; cliente vê como "Loja" no chat dele. */
+export async function clientAdminChatReply(
+  conversationId: string,
+  message: string
+): Promise<ChatApiMessage> {
+  const data = await safeFetchJson(
+    `/api/admin/chat/${encodeURIComponent(conversationId)}/reply`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message }),
+    }
+  );
+  if (!data?.message?.id) throw new Error("Resposta inválida ao enviar a mensagem.");
+  return data.message as ChatApiMessage;
+}
+
+/** Admin: marca a conversa como lida sem responder. */
+export async function clientAdminChatMarkRead(
+  conversationId: string
+): Promise<void> {
+  await safeFetchJson(
+    `/api/admin/chat/${encodeURIComponent(conversationId)}/read`,
+    { method: "POST" }
+  );
+}

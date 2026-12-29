@@ -21,9 +21,28 @@ function ogImagePlugin(): Plugin {
   };
 }
 
+// Ícones do PWA (loja instalável) versionados em base64 texto, emitidos no build.
+function pwaIconsPlugin(): Plugin {
+  const files: Array<[string, string]> = [
+    ['src/pwa-icons/icon-192.b64.txt', 'icons/icon-192.png'],
+    ['src/pwa-icons/icon-512.b64.txt', 'icons/icon-512.png'],
+    ['src/pwa-icons/icon-maskable-512.b64.txt', 'icons/icon-maskable-512.png'],
+    ['src/pwa-icons/apple-touch-icon-180.b64.txt', 'icons/apple-touch-icon-180.png'],
+  ];
+  return {
+    name: 'pwa-icons',
+    generateBundle() {
+      for (const [src, fileName] of files) {
+        const b64 = fs.readFileSync(path.resolve(__dirname, src), 'utf8');
+        this.emitFile({type: 'asset', fileName, source: Buffer.from(b64.replace(/\s/g, ''), 'base64')});
+      }
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss(), ogImagePlugin()],
+    plugins: [react(), tailwindcss(), ogImagePlugin(), pwaIconsPlugin()],
     build: {
       rollupOptions: {
         input: {

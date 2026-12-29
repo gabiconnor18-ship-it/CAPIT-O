@@ -25,6 +25,7 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
     addGiftItem,
     chatMessages,
     chatTyping,
+    chatAwaitingStore,
     sendChatMessage,
     refreshChatHistory,
     products,
@@ -56,7 +57,7 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
     if (activeView === 'chat') {
       chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [chatMessages, chatTyping, activeView]);
+  }, [chatMessages, chatTyping, chatAwaitingStore, activeView]);
 
   // Atendimento: ao abrir, carrega o histórico da conversa e busca respostas
   // novas da loja a cada 15s — só enquanto o chat estiver aberto.
@@ -388,6 +389,13 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
                     </div>
                   );
                 })}
+                {chatAwaitingStore && !chatTyping && (
+                  <div className="flex justify-center" aria-live="polite">
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-full px-3 py-1.5">
+                      Mensagem enviada — a loja responde por aqui.
+                    </p>
+                  </div>
+                )}
                 {chatTyping && (
                   <div className="flex gap-2 max-w-[85%] mr-auto text-left" aria-live="polite">
                     <span className="text-base leading-none select-none shrink-0 mt-1">🦫</span>

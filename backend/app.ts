@@ -1590,6 +1590,108 @@ async function insertChatMessages(
   }
 }
 
+// Regra do dono: resposta automática (IA/fallback) SÓ na primeira mensagem
+// do cliente. Depois, quem responde é a loja (admin). Se a loja demorar
+// mais de 10 min para responder, entra UMA mensagem programada de espera
+// por período de espera — sem cron: a checagem é preguiçosa, feita nos
+// endpoints que já são chamados (polling do cliente, POST e lista admin).
+const CHAT_WAIT_MS = 10 * 60 * 1000;
+export const CHAT_WAIT_MESSAGE =
+  "Obrigado pela paciência! Ainda estamos verificando sua mensagem e já te respondemos por aqui.";
+
+/** Linhas recentes da conversa (asc) ou null se tabela/banco indisponível. */
+async function fetchChatRows(
+  conversationId: string,
+  limit = 200
+): Promise<ChatRow[] | null> {
+  if (!supabaseAdmin) return null;
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("chat_messages")
+      .select("*")
+      .eq("conversation_id", conversationId)
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    if (error) throw error;
+    return ((data || []) as ChatRow[]).reverse();
+  } catch (err) {
+    console.error("Chat: conversa indisponível:", err);
+    return null;
+  }
+}
+
+/**
+ * Decide se cabe a mensagem de espera. Período de espera = trecho após a
+ * última resposta da loja (admin). Dentro dele: se já houve mensagem de
+ * espera, não repete; mensagens do cliente após a última resposta
+ * automática (sistema) estão sem resposta — se a mais antiga delas tem
+ * mais de 10 min, retorna essa mensagem (âncora do período).
+ */
+export function chatWaitAnchor(rows: ChatRow[], now = Date.now()): ChatRow | null {
+  let segmentStart = 0;
+  rows.forEach((row, i) => {
+    if (row.sender === "admin") segmentStart = i + 1;
+  });
+  const segment = rows.slice(segmentStart);
+  if (segment.some(r => r.sender === "sistema" && r.message === CHAT_WAIT_MESSAGE)) {
+    return null;
+  }
+  let afterAuto = 0;
+  segment.forEach((row, i) => {
+    if (row.sender === "sistema") afterAuto = i + 1;
+  });
+  const unanswered = segment.slice(afterAuto).filter(r => r.sender === "cliente");
+  if (!unanswered.length) return null;
+  const anchor = unanswered[0];
+  const anchorAt = new Date(anchor.created_at).getTime();
+  if (!Number.isFinite(anchorAt) || now - anchorAt <= CHAT_WAIT_MS) return null;
+  return anchor;
+}
+
+/**
+ * Insere a mensagem de espera se devida. Idempotente mesmo com chamadas
+ * simultâneas: o id é determinístico (hash conversa + mensagem-âncora) e o
+ * upsert ignora duplicado — no máximo uma por período de espera. Só volta
+ * a caber depois que a loja responder e o cliente mandar outra mensagem
+ * que também fique >10 min sem resposta (nova âncora, novo período).
+ */
+async function maybeInsertChatWaitMessage(
+  conversationId: string,
+  rows: ChatRow[]
+): Promise<ChatRow | null> {
+  if (!supabaseAdmin) return null;
+  const anchor = chatWaitAnchor(rows);
+  if (!anchor) return null;
+  const hash = crypto
+    .createHash("sha256")
+    .update(`chat-wait:${conversationId}:${anchor.id}`)
+    .digest("hex");
+  const deterministicId =
+    `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-` +
+    `a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("chat_messages")
+      .upsert(
+        {
+          id: deterministicId,
+          conversation_id: conversationId,
+          sender: "sistema",
+          message: CHAT_WAIT_MESSAGE,
+          lida_admin: true,
+          lida_cliente: false,
+        },
+        { onConflict: "id", ignoreDuplicates: true }
+      )
+      .select("*");
+    if (error) throw error;
+    return ((data || []) as ChatRow[])[0] ?? null;
+  } catch (err) {
+    console.error("Chat: mensagem de espera não inserida:", err);
+    return null;
+  }
+}
+
 /**
  * Identidade opcional do cliente logado (Bearer válido). Token inválido ou
  * ausente = visitante; nunca derruba o chat. E-mail vem do token (não do
@@ -1645,6 +1747,36 @@ app.post("/api/chat", rateLimit(10, "chat"), async (req, res) => {
     return res.status(400).json({ error: "Conversa inválida." });
   }
   const identity = await optionalChatIdentity(req);
+
+  // Histórico decide a regra: automática só na 1ª mensagem do cliente.
+  // Sem tabela/banco, degrada para o comportamento antigo (automática) —
+  // o front também segura a repetição pelo histórico local da sessão.
+  const existingRows = await fetchChatRows(conversationId);
+  if (existingRows) {
+    // Checagem preguiçosa da espera antes de gravar a nova mensagem.
+    await maybeInsertChatWaitMessage(conversationId, existingRows);
+  }
+  const isFirstCustomerMessage = existingRows
+    ? !existingRows.some(r => r.sender === "cliente")
+    : true;
+
+  if (!isFirstCustomerMessage) {
+    // Da 2ª em diante: nada de automática imediata. Grava e aguarda a loja;
+    // se passar de 10 min sem resposta, a mensagem de espera entra na
+    // próxima checagem (polling do cliente ou lista do admin).
+    const saved = await insertChatMessages([
+      { conversation_id: conversationId, sender: "cliente", customer_name: identity.name, customer_email: identity.email, message, lida_admin: false, lida_cliente: true },
+    ]);
+    return res.json({
+      text: null,
+      autoReply: false,
+      waitingForStore: true,
+      conversationId,
+      saved: Boolean(saved),
+      messages: saved ? saved.map(publicChatMessage) : [],
+    });
+  }
+
   let reply: string | null = null;
 
   if (aiClient) {
@@ -1691,6 +1823,8 @@ Responda à mensagem do usuário respeitando este contexto de forma concisa (má
     ]);
     return res.json({
       text: reply,
+      autoReply: true,
+      waitingForStore: false,
       conversationId,
       saved: Boolean(saved),
       messages: saved ? saved.map(publicChatMessage) : [],
@@ -1739,6 +1873,8 @@ Responda à mensagem do usuário respeitando este contexto de forma concisa (má
   ]);
   return res.json({
     text: reply,
+    autoReply: true,
+    waitingForStore: false,
     conversationId,
     saved: Boolean(saved),
     messages: saved ? saved.map(publicChatMessage) : [],
@@ -1753,29 +1889,23 @@ app.get("/api/chat/messages", rateLimit(60, "chat-history"), async (req, res) =>
     return res.status(400).json({ error: "Conversa inválida." });
   }
   if (!supabaseAdmin) return res.json({ messages: [], available: false });
-  try {
-    const { data, error } = await supabaseAdmin
+  const rows = await fetchChatRows(conversationId);
+  if (!rows) return res.json({ messages: [], available: false });
+  // Polling do cliente (15s com chat aberto) é o relógio da mensagem de
+  // espera: passou de 10 min sem resposta da loja, ela entra agora.
+  const waitMessage = await maybeInsertChatWaitMessage(conversationId, rows);
+  if (waitMessage) rows.push(waitMessage);
+  // Cliente viu as respostas da loja/espera: marca lidas (best-effort).
+  if (rows.some(r => r.sender !== "cliente" && !r.lida_cliente)) {
+    await supabaseAdmin
       .from("chat_messages")
-      .select("*")
+      .update({ lida_cliente: true })
       .eq("conversation_id", conversationId)
-      .order("created_at", { ascending: true })
-      .limit(200);
-    if (error) throw error;
-    const rows = (data || []) as ChatRow[];
-    // Cliente viu as respostas da loja: marca lidas (best-effort).
-    if (rows.some(r => r.sender === "admin" && !r.lida_cliente)) {
-      await supabaseAdmin
-        .from("chat_messages")
-        .update({ lida_cliente: true })
-        .eq("conversation_id", conversationId)
-        .eq("sender", "admin")
-        .eq("lida_cliente", false);
-    }
-    return res.json({ messages: rows.map(publicChatMessage), available: true });
-  } catch (err) {
-    console.error("Chat: histórico indisponível:", err);
-    return res.json({ messages: [], available: false });
+      .neq("sender", "cliente")
+      .eq("lida_cliente", false);
+    rows.forEach(r => { if (r.sender !== "cliente") r.lida_cliente = true; });
   }
+  return res.json({ messages: rows.map(publicChatMessage), available: true });
 });
 
 // ---------------------------------------------------------------------------
@@ -1790,6 +1920,27 @@ app.get("/api/admin/chat", ...adminOnly, rateLimit(60, "admin-chat"), async (_re
       .order("created_at", { ascending: false })
       .limit(1000);
     if (error) throw error;
+    const allRows = (data || []) as ChatRow[];
+    // Checagem preguiçosa da espera em todas as conversas recentes: quem
+    // está há >10 min sem resposta da loja ganha a mensagem programada
+    // (idempotente — uma por período de espera).
+    const rowsByConversation = new Map<string, ChatRow[]>();
+    for (const row of [...allRows].reverse()) {
+      const list = rowsByConversation.get(row.conversation_id) || [];
+      list.push(row);
+      rowsByConversation.set(row.conversation_id, list);
+    }
+    const waitMessages = (
+      await Promise.all(
+        [...rowsByConversation.entries()].map(([id, rows]) =>
+          maybeInsertChatWaitMessage(id, rows)
+        )
+      )
+    ).filter((r): r is ChatRow => Boolean(r));
+    // Mais recentes primeiro, como a consulta original.
+    const rowsDesc = [...waitMessages, ...allRows].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
     const byConversation = new Map<string, {
       conversationId: string;
       customerName: string | null;
@@ -1800,7 +1951,7 @@ app.get("/api/admin/chat", ...adminOnly, rateLimit(60, "admin-chat"), async (_re
       unread: number;
       total: number;
     }>();
-    for (const row of (data || []) as ChatRow[]) {
+    for (const row of rowsDesc) {
       let conv = byConversation.get(row.conversation_id);
       if (!conv) {
         conv = {
@@ -1847,6 +1998,9 @@ app.get("/api/admin/chat/:conversation_id", ...adminOnly, rateLimit(60, "admin-c
       .limit(200);
     if (error) throw error;
     const rows = (data || []) as ChatRow[];
+    // Abrir a conversa também dispara a checagem da mensagem de espera.
+    const waitMessage = await maybeInsertChatWaitMessage(conversationId, rows);
+    if (waitMessage) rows.push(waitMessage);
     // Admin abriu a conversa: mensagens do cliente viram lidas.
     if (rows.some(r => r.sender === "cliente" && !r.lida_admin)) {
       await supabaseAdmin

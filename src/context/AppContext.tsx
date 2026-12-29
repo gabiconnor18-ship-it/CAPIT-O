@@ -54,6 +54,8 @@ interface AppContextType {
   notifications: Notification[];
   chatMessages: ChatMessage[];
   chatTyping: boolean;
+  /** true após enviar mensagem que aguarda resposta da loja (sem automática). */
+  chatAwaitingStore: boolean;
   schoolList: SchoolListItem[];
   giftList: GiftListItem[];
   activeTheme: 'light' | 'dark';
@@ -227,6 +229,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     { id: "chat-1", sender: "support", text: "Olá! Seja bem-vindo ao Atendimento da Capitão Embalagens. Pergunte sobre produtos, entrega, pagamento, cupom ou cashback.", timestamp: "" }
   ]);
   const [chatTyping, setChatTyping] = useState(false);
+  const [chatAwaitingStore, setChatAwaitingStore] = useState(false);
   
   const [schoolList, setSchoolList] = useState<SchoolListItem[]>(() => {
     return safeParseLocalStorage('capi_school_list_v2', INITIAL_SCHOOL_LIST);
@@ -643,6 +646,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const { messages } = await clientGetChatHistory(getChatConversationId());
       if (!messages.length) return;
+      // Estado honesto de espera: aguardando a loja se a última palavra é
+      // do cliente ou da mensagem programada de espera; resposta da loja
+      // (admin) encerra a espera.
+      const last = messages[messages.length - 1];
+      if (last.sender === 'admin') setChatAwaitingStore(false);
+      else if (last.sender === 'cliente') setChatAwaitingStore(true);
+      else if (last.text.startsWith('Obrigado pela paciência!')) setChatAwaitingStore(true);
       const serverMessages = messages.map(mapChatApiMessage);
       setChatMessages(prev => {
         const serverIds = new Set(serverMessages.map(m => m.id));
@@ -658,12 +668,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Chat support: nunca quebra a tela. Timeout + 1 retry em falha de rede/5xx;
-  // 429 vira aviso amigável; qualquer outra falha cai no fallback local útil.
-  // A mensagem e a resposta automática são gravadas na conversa do aparelho;
-  // a loja pode responder depois pelo painel e a resposta aparece aqui.
+  // 429 vira aviso amigável. Regra do dono: resposta automática SÓ na
+  // primeira mensagem do cliente; da segunda em diante a mensagem fica
+  // aguardando a loja (admin responde no painel; se demorar >10 min, o
+  // servidor manda a mensagem programada de espera). Fallback local segue
+  // a mesma regra: só na primeira.
   const sendChatMessage = (text: string, sender: 'user' | 'support') => {
     const clean = text.trim().slice(0, 1000);
     if (!clean) return;
+    const isFirstCustomerMessage =
+      sender === 'user' && !chatMessages.some(m => m.sender === 'user');
     const stamp = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const uid = () => `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const tempId = uid();
@@ -680,7 +694,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return "Posso ajudar com produtos do catálogo, entrega, pagamento, cupom e cashback. Confira produtos, preços e estoque na busca da loja — se um item não aparecer, ele ainda não está cadastrado para venda.";
     };
 
-    const askServer = async (attempt: number): Promise<{ text: string; messages: ChatApiMessage[] }> => {
+    const askServer = async (attempt: number): Promise<{ text: string | null; autoReply: boolean; rateLimited?: boolean; messages: ChatApiMessage[] }> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 15000);
       try {
@@ -695,11 +709,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           body: JSON.stringify({ message: clean, conversationId: getChatConversationId() }),
           signal: controller.signal,
         });
-        if (res.status === 429) return { text: "Você mandou muitas mensagens seguidas. Aguarde um minutinho e tente de novo, por favor.", messages: [] };
+        if (res.status === 429) return { text: "Você mandou muitas mensagens seguidas. Aguarde um minutinho e tente de novo, por favor.", autoReply: false, rateLimited: true, messages: [] };
         if (!res.ok) throw new Error(`chat ${res.status}`);
         const data = await res.json().catch(() => null);
+        // Sem automática (2ª mensagem em diante): text vem null de propósito.
+        if (data && data.autoReply === false) {
+          return { text: null, autoReply: false, messages: Array.isArray(data.messages) ? data.messages : [] };
+        }
         if (!data || typeof data.text !== 'string' || !data.text.trim()) throw new Error('resposta vazia');
-        return { text: data.text, messages: Array.isArray(data.messages) ? data.messages : [] };
+        return { text: data.text, autoReply: true, messages: Array.isArray(data.messages) ? data.messages : [] };
       } catch (err) {
         if (attempt < 1) return askServer(attempt + 1);
         throw err;
@@ -708,10 +726,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
 
-    setChatTyping(true);
+    // "Digitando…" só quando pode vir automática (primeira mensagem);
+    // nas demais, nada de fingir digitação — mostra aguardando a loja.
+    if (isFirstCustomerMessage) setChatTyping(true);
     askServer(0)
-      .catch(() => ({ text: localFallback(clean), messages: [] as ChatApiMessage[] }))
-      .then(({ text: reply, messages }) => {
+      .catch((): { text: string | null; autoReply: boolean; rateLimited?: boolean; messages: ChatApiMessage[] } => isFirstCustomerMessage
+        ? { text: localFallback(clean), autoReply: true, messages: [] as ChatApiMessage[] }
+        : { text: null, autoReply: false, messages: [] as ChatApiMessage[] })
+      .then(({ text: reply, autoReply, rateLimited, messages }) => {
         if (messages.length) {
           // Servidor gravou: troca a mensagem temporária pelas reais.
           const serverMessages = messages.map(mapChatApiMessage);
@@ -720,9 +742,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const known = new Set(rest.map(m => m.id));
             return [...rest, ...serverMessages.filter(m => !known.has(m.id))];
           });
-        } else {
+        } else if (reply) {
           setChatMessages(prev => [...prev, { id: uid(), sender: 'support', source: 'sistema', authorLabel: 'Capitão Capião', text: reply, timestamp: stamp() }]);
         }
+        // Aguardando a loja: sem automática e sem erro de limite.
+        setChatAwaitingStore(!autoReply && !rateLimited);
       })
       .finally(() => setChatTyping(false));
   };
@@ -1079,6 +1103,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notifications,
       chatMessages,
       chatTyping,
+      chatAwaitingStore,
       schoolList,
       giftList,
       activeTheme,

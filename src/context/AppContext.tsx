@@ -652,6 +652,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const uploadPixReceipt = async (orderId: string, base64Receipt: string): Promise<void> => {
     try {
+      // Mesma regra do servidor: só PNG/JPG/WebP (sem SVG), até ~1,1 MB.
+      if (!/^data:image\/(png|jpeg|webp);base64,/.test(base64Receipt) || base64Receipt.length > 1_500_000) {
+        throw new Error("Comprovante inválido: envie imagem PNG, JPG ou WebP.");
+      }
       const order = orders.find(o => o.id === orderId);
       if (!order) throw new Error("Pedido não encontrado.");
 

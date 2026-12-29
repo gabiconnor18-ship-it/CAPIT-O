@@ -136,7 +136,8 @@ async function lookupIsAdmin(userId: string): Promise<boolean> {
     .maybeSingle();
   if (error) throw error;
   const isAdmin = Boolean(data);
-  adminCache.set(userId, { isAdmin, expiresAt: Date.now() + 60_000 });
+  // Cache curto (15s): revogar um admin passa a valer quase na hora.
+  adminCache.set(userId, { isAdmin, expiresAt: Date.now() + 15_000 });
   return isAdmin;
 }
 
@@ -220,11 +221,42 @@ function cleanString(value: unknown, maxLength: number): string | null {
   return trimmed;
 }
 
+const DATA_IMAGE_RE =
+  /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/;
+
+/**
+ * Data URL de imagem segura: só PNG/JPG/WebP (nada de SVG, que pode carregar
+ * script), com assinatura (magic bytes) conferindo com o tipo declarado.
+ */
+function isSafeDataImage(value: string, maxLength: number): boolean {
+  if (value.length > maxLength) return false;
+  const match = DATA_IMAGE_RE.exec(value);
+  if (!match) return false;
+  try {
+    const head = Buffer.from(match[2].slice(0, 24), "base64");
+    if (match[1] === "png") {
+      return head.subarray(0, 8).equals(
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+      );
+    }
+    if (match[1] === "jpeg") {
+      return head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+    }
+    // webp: "RIFF"...."WEBP"
+    return (
+      head.subarray(0, 4).toString("ascii") === "RIFF" &&
+      head.subarray(8, 12).toString("ascii") === "WEBP"
+    );
+  } catch {
+    return false;
+  }
+}
+
 function isValidImageRef(value: string): boolean {
-  if (value.startsWith("data:image/")) return value.length <= 1_500_000;
+  if (value.startsWith("data:")) return isSafeDataImage(value, 1_500_000);
   try {
     const url = new URL(value);
-    return url.protocol === "https:" || url.protocol === "http:";
+    return url.protocol === "https:";
   } catch {
     return false;
   }
@@ -248,15 +280,11 @@ if (process.env.GEMINI_API_KEY) {
 }
 
 // ---------------------------------------------------------------------------
-// HEALTH (público; não expõe chaves, só se a auth está configurada)
+// HEALTH (público; mínimo — sem flags de configuração. O front descobre o
+// PIX por /api/payments/config, não por aqui.)
 // ---------------------------------------------------------------------------
 app.get("/api/health", (_req, res) => {
-  res.json({
-    status: "ok",
-    supabaseConfigured: isSupabaseAuthConfigured,
-    mercadoPagoPixConfigured: isMercadoPagoPixConfigured,
-    timestamp: new Date().toISOString(),
-  });
+  res.json({ status: "ok" });
 });
 
 // ---------------------------------------------------------------------------
@@ -1349,13 +1377,11 @@ app.put("/api/orders/:id/pix-receipt", ...authenticated, async (req, res) => {
   const pixReceipt = req.body?.pixReceipt;
   if (
     typeof pixReceipt !== "string" ||
-    pixReceipt.length === 0 ||
-    pixReceipt.length > 1_500_000 ||
-    !pixReceipt.startsWith("data:image/")
+    !isSafeDataImage(pixReceipt, 1_500_000)
   ) {
-    return res
-      .status(400)
-      .json({ error: "Comprovante inválido (esperado imagem em base64)." });
+    return res.status(400).json({
+      error: "Comprovante inválido (envie imagem PNG, JPG ou WebP).",
+    });
   }
   try {
     const existing = await fetchOrderById(req.params.id);
@@ -1496,8 +1522,11 @@ app.post("/api/webhooks/mercado-pago", async (req, res) => {
 // ---------------------------------------------------------------------------
 // CHAT DE SUPORTE (público, com rate limit e tamanho máximo)
 // ---------------------------------------------------------------------------
-app.post("/api/chat", rateLimit(30, "chat"), async (req, res) => {
-  const message = cleanString(req.body?.message, 2000);
+// Chat é público e chama IA paga: limite apertado por IP (10/min) e
+// mensagem curta (1.000 caracteres). Sem histórico no endpoint — cada
+// chamada leva só a mensagem atual, então não há histórico para limitar.
+app.post("/api/chat", rateLimit(10, "chat"), async (req, res) => {
+  const message = cleanString(req.body?.message, 1000);
   if (!message) {
     return res.status(400).json({ error: "Mensagem é obrigatória." });
   }

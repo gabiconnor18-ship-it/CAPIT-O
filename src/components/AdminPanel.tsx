@@ -35,15 +35,33 @@ const STATUSES = ['Pendente', 'Preparando', 'Enviado', 'Entregue'] as const;
 const STATUS_LABEL: Record<Order['status'], string> = {
   Pendente: 'Pedido na Fila',
   Preparando: 'Preparando',
-  Enviado: 'Saiu p/ Entrega',
+  Enviado: 'Saiu para entregar',
   Entregue: 'Concluído',
 };
 
 const NEXT_STATUS: Partial<Record<Order['status'], { status: Order['status']; label: string }>> = {
   Pendente: { status: 'Preparando', label: '▶ Preparando' },
-  Preparando: { status: 'Enviado', label: '🛵 Saiu p/ Entrega' },
-  Enviado: { status: 'Entregue', label: '✓ Finalizado' },
+  Preparando: { status: 'Enviado', label: 'Saiu para entregar' },
+  Enviado: { status: 'Entregue', label: '✓ Entregue' },
 };
+
+/**
+ * Abas do PDV (estilo Mercado Livre): só duas.
+ * Pendente + Preparando = "Preparando"; Enviado = "Saiu para entregar";
+ * Entregue sai do PDV e fica só no Histórico.
+ */
+type PdvTab = 'preparando' | 'saiu-para-entregar';
+
+const PDV_TABS: { id: PdvTab; label: string; emptyText: string }[] = [
+  { id: 'preparando', label: 'Preparando', emptyText: 'Nenhum pedido em preparo' },
+  { id: 'saiu-para-entregar', label: 'Saiu para entregar', emptyText: 'Nenhum pedido saiu para entregar' },
+];
+
+function pdvTabOf(status: Order['status']): PdvTab | null {
+  if (status === 'Pendente' || status === 'Preparando') return 'preparando';
+  if (status === 'Enviado') return 'saiu-para-entregar';
+  return null; // Entregue: só no Histórico
+}
 
 const fmtBRL = (v: number) =>
   v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -186,7 +204,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
     };
   }, [periodOrders]);
 
-  const pendingCount = orders.filter(o => o.status === 'Pendente').length;
+  const pendingCount = orders.filter(o => pdvTabOf(o.status) === 'preparando').length;
   const lowStockCount = products.filter(p => p.stock <= 5).length;
 
   const groups: MenuGroup[] = [
@@ -303,7 +321,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
             <p className="text-[11px] text-blue-200 leading-tight">{titles[module]}</p>
           </div>
           {pendingCount > 0 && (
-            <span className="ml-auto bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full">{pendingCount} na fila</span>
+            <span className="ml-auto bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full">{pendingCount} em preparo</span>
           )}
         </header>
 
@@ -369,7 +387,7 @@ function HomeModule({ go, pendingCount, lowStockCount }: {
       id: 'pdv', title: 'PDV - Frente de Caixa',
       desc: 'Quadro de pedidos: fila, preparo, entrega e conclusão.',
       icon: <MonitorSmartphone className="w-7 h-7 text-[#0B3D91]" />, border: 'border-l-[#0B3D91]',
-      badge: pendingCount > 0 ? `${pendingCount} na fila` : undefined,
+      badge: pendingCount > 0 ? `${pendingCount} em preparo` : undefined,
     },
     {
       id: 'billing', title: 'Faturamento Diário',
@@ -439,7 +457,7 @@ function PdvModule({ orders, refreshOrders, confirmPixPayment, updateOrderStatus
   updateOrderStatus: (id: string, status: Order['status']) => void;
 }) {
   const [channel, setChannel] = useState<'todos' | 'balcao' | 'delivery'>('todos');
-  const [statusFilter, setStatusFilter] = useState<'Todos' | Order['status']>('Todos');
+  const [pdvTab, setPdvTab] = useState<PdvTab>('preparando');
   const [search, setSearch] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -451,14 +469,16 @@ function PdvModule({ orders, refreshOrders, confirmPixPayment, updateOrderStatus
 
   const visible = orders
     .filter(o => channel === 'todos' || (channel === 'balcao' ? isPickup(o) : !isPickup(o)))
-    .filter(o => statusFilter === 'Todos' || o.status === statusFilter)
+    .filter(o => pdvTabOf(o.status) === pdvTab)
     .filter(o => matchesSearch(o, search))
     .slice().reverse();
 
-  const chips: { id: 'Todos' | Order['status']; label: string; count: number }[] = [
-    { id: 'Todos', label: 'Todos', count: orders.length },
-    ...STATUSES.map(s => ({ id: s, label: STATUS_LABEL[s], count: orders.filter(o => o.status === s).length })),
-  ];
+  const chips = PDV_TABS.map(tab => ({
+    ...tab,
+    count: orders.filter(o => pdvTabOf(o.status) === tab.id).length,
+  }));
+  const activeCount = chips.reduce((a, c) => a + c.count, 0);
+  const currentTab = chips.find(c => c.id === pdvTab) ?? chips[0];
 
   return (
     <div className="space-y-4 -mx-3 sm:-mx-6 -mt-5">
@@ -466,7 +486,7 @@ function PdvModule({ orders, refreshOrders, confirmPixPayment, updateOrderStatus
       <div className="bg-gray-900 text-white px-3 sm:px-6 py-4 space-y-3">
         <div className="flex items-center justify-between gap-3 max-w-6xl mx-auto">
           <h2 className="text-lg font-black tracking-tight">PDV - Frente de Caixa</h2>
-          <span className="text-[11px] text-gray-400 font-bold">{orders.length} pedido{orders.length !== 1 ? 's' : ''} no total</span>
+          <span className="text-[11px] text-gray-400 font-bold">{activeCount} pedido{activeCount !== 1 ? 's' : ''} em andamento</span>
         </div>
         {/* Balcão = retirada na loja; Delivery = entrega. Filtram o quadro
             (pedido manual não existe na API atual — ver relatório). */}
@@ -492,10 +512,10 @@ function PdvModule({ orders, refreshOrders, confirmPixPayment, updateOrderStatus
         </div>
         <p className="text-[11px] text-gray-400 max-w-6xl mx-auto">
           {channel === 'todos'
-            ? 'Mostrando todos os pedidos. Toque em Balcão (retirada) ou Delivery (entrega) para filtrar.'
+            ? 'Mostrando balcão e delivery. Toque em Balcão (retirada) ou Delivery (entrega) para filtrar.'
             : channel === 'balcao'
-              ? 'Filtrando pedidos de balcão/retirada na loja. Toque de novo para ver todos.'
-              : 'Filtrando pedidos de entrega (delivery/transportadora). Toque de novo para ver todos.'}
+              ? 'Filtrando pedidos de balcão/retirada na loja. Toque de novo para ver os dois canais.'
+              : 'Filtrando pedidos de entrega (delivery/transportadora). Toque de novo para ver os dois canais.'}
         </p>
       </div>
 
@@ -521,25 +541,32 @@ function PdvModule({ orders, refreshOrders, confirmPixPayment, updateOrderStatus
           </button>
         </div>
 
-        {/* Chips de status */}
-        <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1" role="tablist" aria-label="Status dos pedidos">
-          {chips.map(chip => (
-            <button
-              key={chip.id}
-              type="button"
-              onClick={() => setStatusFilter(chip.id)}
-              className={`whitespace-nowrap px-3.5 py-2 rounded-full text-xs font-extrabold cursor-pointer transition-colors ${
-                statusFilter === chip.id ? 'bg-orange-500 text-white shadow-md' : 'bg-white text-gray-600 border border-gray-300 hover:border-orange-400'
-              }`}
-            >
-              {chip.label} <span className={statusFilter === chip.id ? 'text-orange-100' : 'text-gray-400'}>({chip.count})</span>
-            </button>
-          ))}
+        {/* Abas de status estilo Mercado Livre: só Preparando e Saiu para entregar */}
+        <div className="flex bg-white rounded-t-xl border border-gray-200 border-b-0 px-2 overflow-x-auto" role="tablist" aria-label="Status dos pedidos">
+          {chips.map(chip => {
+            const selected = pdvTab === chip.id;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => setPdvTab(chip.id)}
+                className={`whitespace-nowrap px-4 py-3 text-sm cursor-pointer border-b-2 -mb-px transition-colors ${
+                  selected
+                    ? 'border-[#3483fa] text-[#3483fa] font-semibold'
+                    : 'border-transparent text-gray-600 font-medium hover:text-[#3483fa]'
+                }`}
+              >
+                {chip.label} <span className="text-gray-400 font-normal">({chip.count})</span>
+              </button>
+            );
+          })}
         </div>
 
         {visible.length === 0 ? (
           <div className={cardClass}>
-            <EmptySales text={orders.length === 0 ? 'Nenhum pedido ainda. Quando um cliente comprar na loja, o pedido aparece aqui.' : 'Nenhum pedido nesse filtro.'} />
+            <EmptySales text={(search || channel !== 'todos') && currentTab.count > 0 ? 'Nenhum pedido nesse filtro.' : currentTab.emptyText} />
           </div>
         ) : (
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
@@ -571,7 +598,7 @@ const OrderCard: React.FC<{
   const isPixPending = order.paymentMethod === 'PIX' && !order.pixConfirmed;
   const itemsCount = (order.items || []).reduce((a, i) => a + i.quantity, 0);
   const statusBadge: Record<Order['status'], string> = {
-    Pendente: 'bg-red-100 text-red-700',
+    Pendente: 'bg-amber-100 text-amber-700',
     Preparando: 'bg-amber-100 text-amber-700',
     Enviado: 'bg-purple-100 text-purple-700',
     Entregue: 'bg-emerald-100 text-emerald-700',
@@ -584,7 +611,7 @@ const OrderCard: React.FC<{
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-black text-gray-900">{orderNumber(order)}</span>
             <span className="bg-[#0B3D91] text-white text-[9px] font-black px-1.5 py-0.5 rounded uppercase">{channelLabel(order)}</span>
-            <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${statusBadge[order.status]}`}>{STATUS_LABEL[order.status]}</span>
+            <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${statusBadge[order.status]}`}>{order.status === 'Enviado' ? 'Saiu para entregar' : 'Preparando'}</span>
             {order.paymentMethod === 'PIX' && (
               <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${order.pixConfirmed ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
                 {order.pixConfirmed ? '✓ PIX' : '⏳ PIX pendente'}

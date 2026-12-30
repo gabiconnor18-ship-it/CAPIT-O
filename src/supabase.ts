@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import type { Session, User as AuthUser } from "@supabase/supabase-js";
-import type { Coupon, Product, Order, User, ShippingBannerSettings, PrinterSettings, DeliveryOption } from "./types";
+import type { Coupon, Product, Order, User, ShippingBannerSettings, PrinterSettings, DeliveryOption, Courier, CourierVehicleType } from "./types";
 import { DEFAULT_PRINTER_SETTINGS } from "./types";
 import { DEFAULT_SHIPPING_BANNER, DEFAULT_DELIVERY_OPTIONS } from "./types";
 import { STORE_WHATSAPP_NUMBER } from "./storeContact";
@@ -740,6 +740,16 @@ export async function clientCancelOrder(id: string, reason: string): Promise<any
   return mapOrderFromDb(data);
 }
 
+/** Atribuir/remover motoboy do pedido de delivery (equipe). */
+export async function clientAssignOrderCourier(id: string, courierId: string | null): Promise<any> {
+  const data = await safeFetchJson(`/api/orders/${encodeURIComponent(id)}/courier`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ courierId }),
+  });
+  return mapOrderFromDb(data);
+}
+
 export async function clientUploadPixReceipt(id: string, pixReceipt: string, _history: any[]): Promise<any> {
   // Só pela API (rate limit + não desconfirma pedido pago). Erro sobe.
   const data = await safeFetchJson(`/api/orders/${encodeURIComponent(id)}/pix-receipt`, {
@@ -1028,4 +1038,54 @@ export async function clientAddReview(
   );
   if (!data?.id) throw new Error("Avaliação não publicada no servidor.");
   return mapProductFromDb(data);
+}
+
+// ----------------------------------------------------
+// MOTOBOYS (gerente/admin gerenciam; atendente só visualiza
+// sem CPF/PIX para atribuir — backend valida o papel)
+// ----------------------------------------------------
+export interface CourierListResult {
+  /** false = MOTOBOYS.sql ainda não executado no Supabase. */
+  available: boolean;
+  couriers: Courier[];
+}
+
+export interface CourierPayload {
+  name: string;
+  phone: string;
+  cpf?: string;
+  plate: string;
+  vehicleType: CourierVehicleType;
+  pixKey?: string;
+  active: boolean;
+  note: string;
+}
+
+export async function clientAdminCouriersList(): Promise<CourierListResult> {
+  return safeFetchJson("/api/admin/couriers");
+}
+
+export async function clientAdminCourierCreate(payload: CourierPayload): Promise<CourierListResult> {
+  return safeFetchJson("/api/admin/couriers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function clientAdminCourierUpdate(
+  id: string,
+  payload: Partial<CourierPayload>
+): Promise<CourierListResult> {
+  return safeFetchJson(`/api/admin/couriers/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function clientAdminCourierRemove(id: string): Promise<CourierListResult> {
+  return safeFetchJson(`/api/admin/couriers/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
 }

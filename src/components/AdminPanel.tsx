@@ -3,6 +3,10 @@ import { useApp } from '../context/AppContext';
 import type { ManualOrderPayload, AdminChatConversation, ChatApiMessage, StaffRole } from '../supabase';
 import { STAFF_ROLE_LABEL } from '../supabase';
 import { TeamModule } from './TeamModule';
+import { CouriersModule } from './CouriersModule';
+import { clientAdminCouriersList } from '../supabase';
+import type { Courier } from '../types';
+import { COURIER_VEHICLE_LABEL } from '../types';
 import { formatCpf, isValidCpf, maskCpfInput, cpfDigits } from '../cpf';
 import {
   clientAdminChatList, clientAdminChatConversation,
@@ -29,7 +33,7 @@ import {
  * Usado SOMENTE pelo app de administração — nunca pelo app do cliente.
  */
 
-type ModuleId = 'home' | 'pdv' | 'history' | 'billing' | 'reports' | 'finance' | 'catalog' | 'stock' | 'chat' | 'settings' | 'team';
+type ModuleId = 'home' | 'pdv' | 'history' | 'billing' | 'reports' | 'finance' | 'catalog' | 'stock' | 'chat' | 'settings' | 'team' | 'couriers';
 
 /** Módulos por papel (o backend valida de novo em cada rota). */
 const MODULE_ROLES: Record<ModuleId, StaffRole[]> = {
@@ -44,6 +48,7 @@ const MODULE_ROLES: Record<ModuleId, StaffRole[]> = {
   stock: ['admin', 'gerente'],
   settings: ['admin'],
   team: ['admin'],
+  couriers: ['admin', 'gerente', 'atendente'],
 };
 type PeriodId = 'today' | '7d' | '30d' | 'month' | 'all';
 
@@ -249,7 +254,7 @@ const cpfLine = (o: Order) =>
 function matchesSearch(o: Order, q: string) {
   if (!q.trim()) return true;
   const hay = [o.id, o.paymentMethod, o.deliveryOption, originLabel(o), orderAddress(o),
-    customerName(o), customerPhone(o), o.address?.note || '',
+    customerName(o), customerPhone(o), o.address?.note || '', o.address?.courier?.name || '', o.address?.courier?.plate || '',
     ...(o.items || []).map(i => i.product.name)].join(' ').toLowerCase();
   return hay.includes(q.trim().toLowerCase());
 }
@@ -431,6 +436,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; userName?: string; staff
       { id: 'finance', label: 'Financeiro', icon: <Wallet className="w-4 h-4" /> },
       { id: 'settings', label: 'Configurações da loja', icon: <Settings className="w-4 h-4" /> },
       { id: 'team', label: 'Equipe e perfis', icon: <Users className="w-4 h-4" /> },
+      { id: 'couriers', label: 'Motoboys', icon: <Bike className="w-4 h-4" /> },
     ]},
     { title: 'Catálogo e Cadastros', items: [
       { id: 'catalog', label: 'Catálogo de produtos', icon: <Package className="w-4 h-4" /> },
@@ -520,7 +526,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; userName?: string; staff
     home: 'Início', pdv: 'PDV - Frente de Caixa', history: 'Histórico de Pedidos',
     billing: 'Faturamento Diário', reports: 'Relatórios e Gestão', finance: 'Financeiro',
     catalog: 'Catálogo de produtos', stock: 'Estoque', chat: 'Atendimento',
-    settings: 'Configurações da loja', team: 'Equipe e perfis',
+    settings: 'Configurações da loja', team: 'Equipe e perfis', couriers: 'Motoboys',
   };
 
   return (
@@ -618,6 +624,9 @@ export const AdminPanel: React.FC<{ userEmail?: string; userName?: string; staff
           {module === 'team' && staffRole === 'admin' && (
             <TeamModule />
           )}
+          {module === 'couriers' && (
+            <CouriersModule staffRole={staffRole} />
+          )}
         </main>
       </div>
       {printJob && <PrintCouponArea order={printJob.order} settings={printJob.settings} />}
@@ -667,6 +676,11 @@ function HomeModule({ go, pendingCount, lowStockCount, staffRole }: {
       id: 'team', title: 'Equipe e perfis',
       desc: 'Criar atendente, gerente e administrador; trocar papel e remover acesso.',
       icon: <Users className="w-7 h-7 text-indigo-600" />, border: 'border-l-indigo-500',
+    },
+    {
+      id: 'couriers', title: 'Motoboys',
+      desc: 'Cadastrar entregadores e atribuir nas entregas do PDV.',
+      icon: <Bike className="w-7 h-7 text-teal-600" />, border: 'border-l-teal-500',
     },
     {
       id: 'reports', title: 'Relatórios e Gestão',
@@ -762,6 +776,14 @@ function PrintCouponArea({ order, settings }: { order: Order | null; settings: P
       {customerPhone(o) && <div>Telefone/WhatsApp: {customerPhone(o)}</div>}
       {fullAddress && !isPickup(o) && <div>Endereço: <strong>{fullAddress}</strong></div>}
       <div>Entrega: <strong>{deliveryIcon(o)} {(o.deliveryOption || 'DELIVERY').toUpperCase()}</strong>{o.shippingCost ? ` — frete ${fmtBRL(o.shippingCost)}` : ''}</div>
+      {o.address?.courier && !isPickup(o) && (
+        <div style={{ fontWeight: 900, border: '2px solid #000', padding: '1.5mm', margin: '2mm 0' }}>
+          🛵 MOTOBOY: {o.address.courier.name}
+          {o.address.courier.phone ? ` — ${o.address.courier.phone}` : ''}
+          {o.address.courier.plate ? ` — Placa ${o.address.courier.plate}` : ''}
+          {` (${COURIER_VEHICLE_LABEL[o.address.courier.vehicleType] || 'Moto'})`}
+        </div>
+      )}
       {o.status === 'Cancelado' && (
         <div style={{ fontWeight: 900, border: '2px solid #000', padding: '1.5mm', margin: '2mm 0', textAlign: 'center' }}>
           ❌ PEDIDO CANCELADO{o.address?.cancelReason ? ` — ${o.address.cancelReason}` : ''}
@@ -1598,6 +1620,99 @@ function CancelOrderBox({ order, staffRole, cancelOrder }: {
   );
 }
 
+/**
+ * Atribuir motoboy ao pedido de delivery (PDV e Histórico).
+ * Retirada/Balcão não mostram o seletor. Lista só motoboys ativos;
+ * o servidor valida de novo (ativo, delivery, papel da equipe).
+ */
+function CourierAssign({ order }: { order: Order }) {
+  const { assignOrderCourier } = useApp();
+  const [couriers, setCouriers] = useState<Courier[]>([]);
+  const [available, setAvailable] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const assigned = order.address?.courier;
+  const deliveredBy = order.address?.deliveredByCourier;
+
+  useEffect(() => {
+    let cancelled = false;
+    clientAdminCouriersList()
+      .then(data => {
+        if (cancelled) return;
+        setAvailable(data.available);
+        setCouriers((data.couriers || []).filter(c => c.active));
+      })
+      .catch(() => { if (!cancelled) setAvailable(false); });
+    return () => { cancelled = true; };
+  }, []);
+
+  if (isPickup(order)) return null;
+
+  const choose = async (courierId: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      await assignOrderCourier(order.id, courierId || null);
+    } catch (err: any) {
+      setError(err?.message || 'Motoboy não atribuído no servidor. Tente de novo.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="bg-teal-50 border border-teal-200 rounded-2xl p-3 space-y-2">
+      <p className="font-bold text-gray-800 flex items-center gap-1.5">
+        <Bike className="w-4 h-4 text-teal-700" /> Motoboy da entrega
+      </p>
+      {assigned ? (
+        <p className="text-gray-700">
+          <strong>{assigned.name}</strong>
+          {assigned.phone ? ` • ${assigned.phone}` : ''}
+          {assigned.plate ? ` • Placa ${assigned.plate}` : ''}
+          {` (${COURIER_VEHICLE_LABEL[assigned.vehicleType] || 'Moto'})`}
+        </p>
+      ) : (
+        <p className="text-gray-500">Nenhum motoboy atribuído ainda.</p>
+      )}
+      {deliveredBy && (
+        <p className="text-emerald-700 font-bold">
+          ✓ Entregue por {deliveredBy.name}{deliveredBy.plate ? ` (placa ${deliveredBy.plate})` : ''}
+        </p>
+      )}
+      {order.status !== 'Cancelado' && order.status !== 'Entregue' && (
+        available === false ? (
+          <p className="text-amber-700 font-bold">
+            Cadastro de motoboys ainda não ativado no banco (MOTOBOYS.sql).
+          </p>
+        ) : (
+          <select
+            value={assigned?.id || ''}
+            disabled={busy || available === null}
+            onChange={e => void choose(e.target.value)}
+            className="w-full bg-white border border-gray-300 px-3 py-2 rounded-xl text-sm font-bold text-gray-900 outline-none disabled:opacity-50"
+            aria-label={`Motoboy do pedido ${orderNumber(order)}`}
+          >
+            <option value="">{busy ? 'Aguarde…' : '— Sem motoboy / escolher —'}</option>
+            {couriers.map(c => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({COURIER_VEHICLE_LABEL[c.vehicleType]}{c.plate ? ` • ${c.plate}` : ''})
+              </option>
+            ))}
+            {assigned && !couriers.some(c => c.id === assigned.id) && (
+              <option value={assigned.id}>{assigned.name} (atual)</option>
+            )}
+          </select>
+        )
+      )}
+      {available && couriers.length === 0 && order.status !== 'Cancelado' && order.status !== 'Entregue' && (
+        <p className="text-gray-500">Nenhum motoboy ativo: cadastre na aba Motoboys.</p>
+      )}
+      {error && <p className="font-bold text-red-700" role="alert">{error}</p>}
+    </div>
+  );
+}
+
 const OrderCard: React.FC<{
   order: Order;
   open: boolean;
@@ -1664,6 +1779,12 @@ const OrderCard: React.FC<{
           {orderAddress(order) && (
             <p className="text-[11px] text-gray-500 flex items-center gap-1 mt-0.5">
               <MapPin className="w-3 h-3 shrink-0" /> <span className="truncate">{orderAddress(order)}</span>
+            </p>
+          )}
+          {order.address?.courier && (
+            <p className="text-[11px] text-teal-700 font-bold flex items-center gap-1 mt-0.5">
+              <Bike className="w-3 h-3 shrink-0" /> Motoboy: {order.address.courier.name}
+              {order.address.courier.plate ? ` • ${order.address.courier.plate}` : ''}
             </p>
           )}
         </div>
@@ -1767,6 +1888,7 @@ const OrderCard: React.FC<{
             </div>
           </div>
 
+          <CourierAssign order={order} />
           <CancelOrderBox order={order} staffRole={staffRole} cancelOrder={cancelOrder} />
         </div>
       )}
@@ -1878,6 +2000,9 @@ function HistoryModule({ orders, period, setPeriod, stats, onPrintOrder, cancelO
                         {o.address?.cancelReason ? ` — ${o.address.cancelReason}` : ''} (não conta no faturamento)
                       </p>
                     )}
+                    <div className="mt-2 max-w-md text-xs">
+                      <CourierAssign order={o} />
+                    </div>
                     {o.status !== 'Cancelado' && staffRole !== 'atendente' && (
                       <div className="mt-2 max-w-md text-xs">
                         <CancelOrderBox order={o} staffRole={staffRole} cancelOrder={cancelOrder} />

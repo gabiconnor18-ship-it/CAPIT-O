@@ -29,6 +29,42 @@ export interface CartItem {
 
 export type OrderStatus = 'Pendente' | 'Preparando' | 'Enviado' | 'Entregue' | 'Cancelado';
 
+/** Motoboy (entregador) cadastrado pela loja. CPF/PIX só gerente/admin. */
+export type CourierVehicleType = 'moto' | 'bike' | 'carro';
+
+export interface Courier {
+  id: string;
+  name: string;
+  phone: string;
+  /** Só dígitos; ausente para atendente (dado pessoal). */
+  cpf?: string | null;
+  plate: string;
+  vehicleType: CourierVehicleType;
+  /** Chave PIX p/ pagamento; ausente para atendente (dado pessoal). */
+  pixKey?: string | null;
+  active: boolean;
+  note: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export const COURIER_VEHICLE_LABEL: Record<CourierVehicleType, string> = {
+  moto: 'Moto',
+  bike: 'Bike',
+  carro: 'Carro',
+};
+
+/** Snapshot do motoboy gravado no pedido (sem CPF nem chave PIX). */
+export interface OrderCourier {
+  id: string;
+  name: string;
+  phone: string;
+  plate: string;
+  vehicleType: CourierVehicleType;
+  assignedByName?: string;
+  assignedAt?: string;
+}
+
 export interface Order {
   id: string;
   date: string;
@@ -67,6 +103,11 @@ export interface Order {
     cancelledByName?: string;
     cancelledByRole?: string;
     cancelledAt?: string;
+    /** Motoboy atribuído à entrega (snapshot sem CPF/PIX). */
+    courier?: OrderCourier;
+    /** Quem entregou (gravado ao concluir a entrega). */
+    deliveredByCourier?: OrderCourier;
+    deliveredAt?: string;
   };
   /** Cliente do site (null em pedido manual); ajuda a inferir a origem. */
   customerId?: string | null;

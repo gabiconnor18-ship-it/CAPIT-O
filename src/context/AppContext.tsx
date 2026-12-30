@@ -28,6 +28,7 @@ import {
   ManualOrderPayload,
   clientUpdateOrderStatus,
   clientCancelOrder,
+  clientAssignOrderCourier,
   clientUploadPixReceipt,
   clientConfirmPixPayment,
   clientUpdateCustomerProfile,
@@ -141,6 +142,8 @@ interface AppContextType {
   updateOrderStatus: (orderId: string, status: 'Pendente' | 'Preparando' | 'Enviado' | 'Entregue') => Promise<void>;
   /** Cancela pedido (gerente/admin; servidor valida e estorna). */
   cancelOrder: (orderId: string, reason: string) => Promise<void>;
+  /** Atribui/remove o motoboy de um pedido de delivery (equipe). */
+  assignOrderCourier: (orderId: string, courierId: string | null) => Promise<void>;
   uploadPixReceipt: (orderId: string, base64Receipt: string) => Promise<void>;
   confirmPixPayment: (orderId: string) => Promise<void>;
   
@@ -699,6 +702,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .catch(() => {});
   };
 
+  const assignOrderCourier = async (orderId: string, courierId: string | null): Promise<void> => {
+    // Só muda na tela depois que o servidor confirma a atribuição.
+    const updated = await clientAssignOrderCourier(orderId, courierId);
+    setOrders(prev => prev.map(ord => {
+      if (ord.id !== orderId) return ord;
+      return {
+        ...updated,
+        pixReceipt: updated.pixReceipt ?? ord.pixReceipt,
+        address: { ...updated.address, cpf: updated.address?.cpf ?? ord.address?.cpf },
+      };
+    }));
+  };
+
   // Product Reviews: gravada no servidor; só aparece após confirmar.
   const addReview = async (productId: string, rating: number, comment: string): Promise<void> => {
     const updated = await clientAddReview(productId, rating, comment.trim().slice(0, 500));
@@ -1239,6 +1255,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       validateCoupon,
       updateOrderStatus,
       cancelOrder,
+      assignOrderCourier,
       uploadPixReceipt,
       confirmPixPayment,
       addReview,

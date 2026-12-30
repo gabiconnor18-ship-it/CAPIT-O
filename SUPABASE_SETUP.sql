@@ -2078,3 +2078,39 @@ grant execute on function public.cancel_order_transaction(text, text, text, text
 select
   (select count(*) from public.orders where status = 'Cancelado') as pedidos_cancelados,
   (select count(*) from public.orders) as pedidos_total;
+
+-- ============================================================================
+-- 12. CADASTRO DE MOTOBOYS (2026-12-30)
+--     Mesmo conteúdo de MOTOBOYS.sql: tabela couriers com RLS fechada
+--     (só o backend acessa; CPF/PIX só gerente/administrador na API).
+-- ============================================================================
+
+
+create table if not exists public.couriers (
+  id text primary key,
+  name text not null,
+  phone text not null default '',
+  cpf text,
+  plate text not null default '',
+  vehicle_type text not null default 'moto'
+    check (vehicle_type in ('moto', 'bike', 'carro')),
+  pix_key text,
+  active boolean not null default true,
+  note text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_couriers_active_name
+  on public.couriers (active desc, name);
+
+-- RLS fechada: nenhuma policy pública/autenticada. Só o backend
+-- (service_role, que ignora RLS) lê e escreve, validando o papel.
+alter table public.couriers enable row level security;
+revoke all on public.couriers from public, anon, authenticated;
+grant select, insert, update, delete on public.couriers to service_role;
+
+-- Conferência rápida (não altera nada):
+select
+  (select count(*) from public.couriers) as motoboys_total,
+  (select count(*) from public.couriers where active) as motoboys_ativos;

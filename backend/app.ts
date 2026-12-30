@@ -2434,9 +2434,24 @@ async function updateOrderStatusHandler(req: Request, res: Response) {
         description: description || `Status do pedido alterado para ${status}.`,
       },
     ];
+    const orderUpdate: Record<string, unknown> = {
+      status,
+      status_history: updatedHistory,
+    };
+    if (status === "Entregue") {
+      // Registra quem entregou: snapshot do motoboy atribuído (se houver).
+      const addr = isRecord(existing.address) ? existing.address : {};
+      if (isRecord(addr.courier) && !addr.deliveredByCourier) {
+        orderUpdate.address = {
+          ...addr,
+          deliveredByCourier: addr.courier,
+          deliveredAt: new Date().toISOString(),
+        };
+      }
+    }
     const { data, error } = await supabaseAdmin!
       .from("orders")
-      .update({ status, status_history: updatedHistory })
+      .update(orderUpdate)
       .eq("id", req.params.id)
       .select()
       .single();
@@ -3335,6 +3350,286 @@ app.post("/api/admin/chat/:conversation_id/read", ...staffOnly, rateLimit(60, "a
   }
 });
 
+
+// ---------------------------------------------------------------------------
+// MOTOBOYS (entregadores)
+// Gerente e administrador gerenciam o cadastro; atendente só visualiza
+// (sem CPF nem chave PIX) para atribuir ao pedido de delivery.
+// Tabela public.couriers com RLS fechada (MOTOBOYS.sql): só o backend
+// acessa. Sem o SQL executado, available=false e nada é criado/alterado.
+// CPF e chave PIX são dados pessoais: nunca logar, nunca na comanda nem
+// no snapshot gravado no pedido (só nome/telefone/placa/tipo).
+// ---------------------------------------------------------------------------
+type CourierVehicleType = "moto" | "bike" | "carro";
+const COURIER_VEHICLE_TYPES: CourierVehicleType[] = ["moto", "bike", "carro"];
+
+const COURIERS_UNAVAILABLE = {
+  error: "Motoboys ainda não ativados no banco. Execute o arquivo MOTOBOYS.sql no SQL Editor do Supabase e tente de novo.",
+  code: "COURIERS_SQL_PENDING",
+};
+
+function mapCourierRow(row: any, includePrivate: boolean) {
+  return {
+    id: String(row.id),
+    name: row.name || "",
+    phone: row.phone || "",
+    ...(includePrivate ? { cpf: row.cpf || null } : {}),
+    plate: row.plate || "",
+    vehicleType: (COURIER_VEHICLE_TYPES.includes(row.vehicle_type)
+      ? row.vehicle_type
+      : "moto") as CourierVehicleType,
+    ...(includePrivate ? { pixKey: row.pix_key || null } : {}),
+    active: row.active !== false,
+    note: row.note || "",
+    createdAt: row.created_at || undefined,
+    updatedAt: row.updated_at || undefined,
+  };
+}
+
+async function fetchCouriers(): Promise<{ available: boolean; rows: any[] }> {
+  const { data, error } = await supabaseAdmin!
+    .from("couriers")
+    .select("*")
+    .order("active", { ascending: false })
+    .order("name", { ascending: true })
+    .limit(500);
+  if (error && isMissingDbObject(error)) return { available: false, rows: [] };
+  if (error) throw error;
+  return { available: true, rows: data || [] };
+}
+
+type CourierInput =
+  | { ok: true; fields: Record<string, unknown> }
+  | { ok: false; error: string };
+
+/** Valida o cadastro do motoboy (criar ou editar; partial = só enviados). */
+function parseCourierInput(body: Record<string, unknown>, partial: boolean): CourierInput {
+  const fields: Record<string, unknown> = {};
+  const has = (key: string) => body[key] !== undefined;
+
+  if (!partial || has("name")) {
+    const name = cleanString(body.name, 120);
+    if (!name) return { ok: false, error: "Informe o nome do motoboy." };
+    fields.name = name;
+  }
+  if (!partial || has("phone")) {
+    const raw = typeof body.phone === "string" ? body.phone.trim() : "";
+    const digits = raw.replace(/\D/g, "");
+    if (raw && (digits.length < 10 || digits.length > 13)) {
+      return { ok: false, error: "Telefone/WhatsApp inválido: informe com DDD." };
+    }
+    fields.phone = raw.slice(0, 30);
+  }
+  if (has("cpf")) {
+    const raw = typeof body.cpf === "string" ? body.cpf.trim() : "";
+    if (!raw) {
+      fields.cpf = null;
+    } else {
+      const cpf = validCpfDigits(raw);
+      if (!cpf) return { ok: false, error: "CPF do motoboy inválido. Confira o número ou deixe em branco." };
+      fields.cpf = cpf;
+    }
+  } else if (!partial) {
+    fields.cpf = null;
+  }
+  if (!partial || has("plate")) {
+    const plate = (typeof body.plate === "string" ? body.plate : "")
+      .toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 7);
+    if (plate && plate.length < 6) {
+      return { ok: false, error: "Placa inválida: informe a placa completa ou deixe em branco." };
+    }
+    fields.plate = plate;
+  }
+  if (!partial || has("vehicleType")) {
+    const vehicleType = body.vehicleType ?? body.vehicle_type ?? "moto";
+    if (!COURIER_VEHICLE_TYPES.includes(vehicleType as CourierVehicleType)) {
+      return { ok: false, error: "Tipo de veículo inválido: moto, bike ou carro." };
+    }
+    fields.vehicle_type = vehicleType;
+  }
+  if (has("pixKey") || has("pix_key")) {
+    const raw = body.pixKey ?? body.pix_key;
+    const pixKey = typeof raw === "string" ? raw.trim().slice(0, 140) : "";
+    fields.pix_key = pixKey || null;
+  } else if (!partial) {
+    fields.pix_key = null;
+  }
+  if (!partial || has("active")) {
+    if (body.active !== undefined && typeof body.active !== "boolean") {
+      return { ok: false, error: "Informe se o motoboy está ativo ou inativo." };
+    }
+    fields.active = body.active !== false;
+  }
+  if (!partial || has("note")) {
+    fields.note = typeof body.note === "string" ? body.note.trim().slice(0, 500) : "";
+  }
+  return { ok: true, fields };
+}
+
+const couriersPayload = (req: Request, available: boolean, rows: any[]) => ({
+  available,
+  // CPF/PIX só para gerente e administrador; atendente vê o básico
+  // (nome, telefone, placa, tipo) para atribuir a entrega.
+  couriers: rows.map(row => mapCourierRow(row, req.staffRole !== "atendente")),
+});
+
+app.get("/api/admin/couriers", ...staffOnly, rateLimit(60, "admin-couriers"), async (req, res) => {
+  try {
+    const { available, rows } = await fetchCouriers();
+    return res.json(couriersPayload(req, available, rows));
+  } catch (error) {
+    console.error("Erro ao listar motoboys:", error);
+    return res.status(500).json({ error: "Erro ao listar os motoboys." });
+  }
+});
+
+app.post("/api/admin/couriers", ...managerOnly, rateLimit(30, "admin-couriers"), async (req, res) => {
+  try {
+    const { available } = await fetchCouriers();
+    if (!available) return res.status(503).json(COURIERS_UNAVAILABLE);
+    const parsed = parseCourierInput(isRecord(req.body) ? req.body : {}, false);
+    if (!parsed.ok) return res.status(400).json({ error: "error" in parsed ? parsed.error : "Dados do motoboy inválidos." });
+    const id = `motoboy-${crypto.randomUUID()}`;
+    const { error } = await supabaseAdmin!
+      .from("couriers")
+      .insert({ id, ...parsed.fields });
+    if (error) throw error;
+    const fresh = await fetchCouriers();
+    return res.status(201).json(couriersPayload(req, fresh.available, fresh.rows));
+  } catch (error) {
+    console.error("Erro ao cadastrar motoboy:", error);
+    return res.status(500).json({ error: "Erro ao cadastrar o motoboy." });
+  }
+});
+
+app.patch("/api/admin/couriers/:id", ...managerOnly, rateLimit(30, "admin-couriers"), async (req, res) => {
+  try {
+    const { available } = await fetchCouriers();
+    if (!available) return res.status(503).json(COURIERS_UNAVAILABLE);
+    const parsed = parseCourierInput(isRecord(req.body) ? req.body : {}, true);
+    if (!parsed.ok) return res.status(400).json({ error: "error" in parsed ? parsed.error : "Dados do motoboy inválidos." });
+    if (Object.keys(parsed.fields).length === 0) {
+      return res.status(400).json({ error: "Nada para alterar no cadastro do motoboy." });
+    }
+    const { data, error } = await supabaseAdmin!
+      .from("couriers")
+      .update({ ...parsed.fields, updated_at: new Date().toISOString() })
+      .eq("id", req.params.id)
+      .select("id")
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: "Motoboy não encontrado." });
+    const fresh = await fetchCouriers();
+    return res.json(couriersPayload(req, fresh.available, fresh.rows));
+  } catch (error) {
+    console.error("Erro ao editar motoboy:", error);
+    return res.status(500).json({ error: "Erro ao editar o motoboy." });
+  }
+});
+
+app.delete("/api/admin/couriers/:id", ...managerOnly, rateLimit(30, "admin-couriers"), async (req, res) => {
+  try {
+    const { available } = await fetchCouriers();
+    if (!available) return res.status(503).json(COURIERS_UNAVAILABLE);
+    const { data, error } = await supabaseAdmin!
+      .from("couriers")
+      .delete()
+      .eq("id", req.params.id)
+      .select("id")
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: "Motoboy não encontrado." });
+    // Pedidos antigos guardam o snapshot (nome/telefone/placa): excluir o
+    // cadastro não apaga quem entregou.
+    const fresh = await fetchCouriers();
+    return res.json(couriersPayload(req, fresh.available, fresh.rows));
+  } catch (error) {
+    console.error("Erro ao excluir motoboy:", error);
+    return res.status(500).json({ error: "Erro ao excluir o motoboy." });
+  }
+});
+
+/**
+ * Atribuir/remover o motoboy de um pedido de delivery (equipe).
+ * Retirada e Balcão não têm motoboy. O snapshot no pedido leva só
+ * nome/telefone/placa/tipo — CPF e PIX nunca saem do cadastro.
+ */
+app.patch(
+  "/api/orders/:id/courier",
+  rateLimit(60, "order-courier"),
+  ...staffOnly,
+  async (req, res) => {
+    const courierIdRaw = isRecord(req.body) ? req.body.courierId ?? req.body.courier_id : undefined;
+    const courierId =
+      courierIdRaw === null || courierIdRaw === "" ? null : cleanString(courierIdRaw, 100);
+    if (courierIdRaw !== null && courierIdRaw !== "" && !courierId) {
+      return res.status(400).json({ error: "Motoboy inválido." });
+    }
+    try {
+      const existing = await fetchOrderById(req.params.id);
+      if (!existing) {
+        return res.status(404).json({ error: "Pedido não encontrado." });
+      }
+      if (existing.status === "Cancelado" || existing.reversed_at) {
+        return res.status(409).json({ error: "Pedido cancelado não recebe motoboy." });
+      }
+      const delivery = findDeliveryOption(
+        resolveDeliveryOptions(DEFAULT_DELIVERY_SETTINGS),
+        existing.delivery_option
+      );
+      if (!delivery?.requiresAddress) {
+        return res.status(400).json({
+          error: "Pedido de retirada/balcão não tem motoboy. Atribua só em pedido de delivery.",
+        });
+      }
+      const address = { ...(isRecord(existing.address) ? existing.address : {}) };
+      let description: string;
+      if (courierId === null) {
+        delete address.courier;
+        description = "Motoboy removido do pedido pela equipe.";
+      } else {
+        const { available, rows } = await fetchCouriers();
+        if (!available) return res.status(503).json(COURIERS_UNAVAILABLE);
+        const courier = rows.find(row => String(row.id) === courierId);
+        if (!courier) {
+          return res.status(404).json({ error: "Motoboy não encontrado. Confira o cadastro." });
+        }
+        if (courier.active === false) {
+          return res.status(409).json({
+            error: `${courier.name} está inativo. Reative no cadastro de motoboys ou escolha outro.`,
+          });
+        }
+        address.courier = {
+          id: String(courier.id),
+          name: courier.name || "",
+          phone: courier.phone || "",
+          plate: courier.plate || "",
+          vehicleType: COURIER_VEHICLE_TYPES.includes(courier.vehicle_type)
+            ? courier.vehicle_type
+            : "moto",
+          assignedByName: req.staffName || "Equipe da loja",
+          assignedAt: new Date().toISOString(),
+        };
+        description = `Entrega atribuída ao motoboy ${courier.name}.`;
+      }
+      const history = [
+        ...(Array.isArray(existing.status_history) ? existing.status_history : []),
+        { status: existing.status, date: nowStamp(), description },
+      ];
+      const { data, error } = await supabaseAdmin!
+        .from("orders")
+        .update({ address, status_history: history })
+        .eq("id", req.params.id)
+        .select()
+        .single();
+      if (error) throw error;
+      return res.json(mapOrderRow(data));
+    } catch (error) {
+      console.error("Erro ao atribuir motoboy ao pedido:", error);
+      return res.status(500).json({ error: "Erro ao atribuir o motoboy ao pedido." });
+    }
+  }
+);
 
 // ---------------------------------------------------------------------------
 // EQUIPE E PERFIS (só administrador)

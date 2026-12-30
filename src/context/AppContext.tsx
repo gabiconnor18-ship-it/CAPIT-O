@@ -19,6 +19,8 @@ import {
 import {
   clientGetProducts,
   clientGetOrders,
+  clientGetOrder,
+  clientAddReview,
   clientAddOrder,
   clientCreateManualOrder,
   ManualOrderPayload,
@@ -48,6 +50,12 @@ import {
   ChatApiMessage
 } from '../supabase';
 import { STORE_WHATSAPP_MESSAGE, STORE_WHATSAPP_NUMBER } from '../storeContact';
+
+/** Chave de idempotência por tentativa (retry reusa a mesma). */
+const newIdempotencyKey = (): string =>
+  (typeof crypto !== 'undefined' && 'randomUUID' in crypto)
+    ? crypto.randomUUID()
+    : `key-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 
 interface AppContextType {
   products: Product[];
@@ -90,15 +98,17 @@ interface AppContextType {
   // Order Actions
   placeOrder: (paymentMethod: string, deliveryOption: string, addressId: string, appliedCoupon: string | null, cpfNaNota?: { cpfOnInvoice: boolean; cpf?: string }) => Promise<Order>;
   refreshOrders: () => Promise<Order[]>;
+  /** Busca o detalhe completo (comprovante/CPF) e mescla na lista. */
+  loadOrderDetail: (orderId: string) => Promise<Order>;
   /** Cadastra pedido manual do PDV (admin): servidor recalcula e baixa estoque. */
   addManualOrder: (payload: ManualOrderPayload) => Promise<Order>;
   validateCoupon: (code: string) => Promise<{ coupon: Coupon; subtotal: number; discount: number }> ;
-  updateOrderStatus: (orderId: string, status: 'Pendente' | 'Preparando' | 'Enviado' | 'Entregue') => void;
+  updateOrderStatus: (orderId: string, status: 'Pendente' | 'Preparando' | 'Enviado' | 'Entregue') => Promise<void>;
   uploadPixReceipt: (orderId: string, base64Receipt: string) => Promise<void>;
   confirmPixPayment: (orderId: string) => Promise<void>;
   
   // Product Reviews
-  addReview: (productId: string, rating: number, comment: string) => void;
+  addReview: (productId: string, rating: number, comment: string) => Promise<void>;
   
   // Notifications
   addNotification: (title: string, description: string) => void;
@@ -475,6 +485,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           },
       couponCode: appliedCoupon,
       useCashback: true,
+      idempotencyKey: newIdempotencyKey(),
       cpfOnInvoice: cpfNaNota?.cpfOnInvoice === true,
       cpf: cpfNaNota?.cpfOnInvoice ? cpfNaNota.cpf : undefined,
     });
@@ -505,7 +516,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addManualOrder = async (payload: ManualOrderPayload): Promise<Order> => {
-    const serverOrder = await clientCreateManualOrder(payload);
+    const serverOrder = await clientCreateManualOrder({
+      ...payload,
+      idempotencyKey: payload.idempotencyKey || newIdempotencyKey(),
+    });
     setOrders(prev => [serverOrder, ...prev.filter(o => o.id !== serverOrder.id)]);
     // Estoque baixou no servidor: reflete na hora e recarrega o catálogo.
     setProducts(prev => prev.map(p => {
@@ -524,8 +538,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const refreshOrders = async (): Promise<Order[]> => {
     const data = await clientGetOrders();
-    if (Array.isArray(data)) setOrders(data);
+    if (Array.isArray(data)) {
+      // Lista é leve (sem comprovante/CPF): preserva o detalhe já
+      // carregado para impressão/cartão não perderem CPF/comprovante.
+      setOrders(prev => {
+        const prevById = new Map<string, Order>(prev.map(o => [o.id, o]));
+        return data.map(o => {
+          const old = prevById.get(o.id);
+          if (!old) return o;
+          return {
+            ...o,
+            pixReceipt: o.pixReceipt ?? old.pixReceipt,
+            hasPixReceipt: o.hasPixReceipt ?? old.hasPixReceipt,
+            address: {
+              ...o.address,
+              cpf: o.address?.cpf ?? old.address?.cpf,
+            },
+          };
+        });
+      });
+    }
     return data;
+  };
+
+  const loadOrderDetail = async (orderId: string): Promise<Order> => {
+    const detail = await clientGetOrder(orderId);
+    setOrders(prev => prev.map(o => (o.id === orderId ? detail : o)));
+    return detail;
   };
 
   const validateCoupon = async (code: string) => {
@@ -535,13 +574,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
-  const updateOrderStatus = (orderId: string, status: 'Pendente' | 'Preparando' | 'Enviado' | 'Entregue') => {
+  const updateOrderStatus = async (orderId: string, status: 'Pendente' | 'Preparando' | 'Enviado' | 'Entregue'): Promise<void> => {
     let desc = "";
     if (status === 'Preparando') desc = "Os itens estão sendo selecionados e embalados com todo cuidado pela nossa equipe.";
     if (status === 'Enviado') desc = `O pedido foi despachado via entrega selecionada.`;
     if (status === 'Entregue') desc = "O pedido foi entregue no endereço solicitado. Obrigado por comprar na Capitão Embalagens!";
 
-    // Sincronizar com backend
     const updatedHistory = [
       ...(orders.find(o => o.id === orderId)?.statusHistory || []),
       {
@@ -551,74 +589,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     ];
 
-    clientUpdateOrderStatus(orderId, status, updatedHistory)
-    .then(updatedOrder => {
-      setOrders(prev => prev.map(ord => ord.id === orderId ? updatedOrder : ord));
-      addNotification(
-        `Status do Pedido Atualizado! 📦`,
-        `O seu pedido ${orderId} mudou para "${status}" no servidor.`
-      );
-    })
-    .catch(err => {
-      console.error("Erro ao atualizar status do pedido no backend:", err);
-      // Fallback local
-      setOrders(prev =>
-        prev.map(ord => {
-          if (ord.id === orderId) {
-            if (ord.status === status) return ord;
-            
-            const historyItem = {
-              status,
-              date: new Date().toISOString().replace('T', ' ').substring(0, 16),
-              description: desc
-            };
-
-            addNotification(
-              `Status do Pedido Atualizado! 📦`,
-              `O seu pedido ${ord.id} mudou para "${status}".`
-            );
-
-            return {
-              ...ord,
-              status,
-              statusHistory: [...ord.statusHistory, historyItem]
-            };
-          }
-          return ord;
-        })
-      );
-    });
+    // Só muda na tela depois que o servidor confirma. Se recusar, o
+    // erro sobe para quem chamou mostrar — nada de status fingido.
+    const updatedOrder = await clientUpdateOrderStatus(orderId, status, updatedHistory);
+    setOrders(prev => prev.map(ord => {
+      if (ord.id !== orderId) return ord;
+      return {
+        ...updatedOrder,
+        pixReceipt: updatedOrder.pixReceipt ?? ord.pixReceipt,
+        address: { ...updatedOrder.address, cpf: updatedOrder.address?.cpf ?? ord.address?.cpf },
+      };
+    }));
   };
 
-  // Product Reviews
-  const addReview = (productId: string, rating: number, comment: string) => {
-    const newRev = {
-      id: `rev-${Date.now()}`,
-      userName: user.name,
-      rating,
-      comment,
-      date: new Date().toISOString().split('T')[0]
-    };
-
-    setProducts(prev =>
-      prev.map(prod => {
-        if (prod.id === productId) {
-          const updatedReviews = [newRev, ...prod.reviews];
-          const avgRating = updatedReviews.reduce((sum, r) => sum + r.rating, 0) / updatedReviews.length;
-          return {
-            ...prod,
-            reviews: updatedReviews,
-            rating: Number(avgRating.toFixed(1))
-          };
-        }
-        return prod;
-      })
-    );
-
-    addNotification(
-      "Avaliação enviada! ⭐",
-      "Sua avaliação foi publicada. Agradecemos pelo seu feedback!"
-    );
+  // Product Reviews: gravada no servidor; só aparece após confirmar.
+  const addReview = async (productId: string, rating: number, comment: string): Promise<void> => {
+    const updated = await clientAddReview(productId, rating, comment.trim().slice(0, 500));
+    setProducts(prev => prev.map(prod => (prod.id === productId ? updated : prod)));
   };
 
   // Notifications: só promoção real entra no sino (ver derivação acima).
@@ -705,6 +692,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const stamp = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const uid = () => `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const tempId = uid();
+    const messageKey = newIdempotencyKey();
     setChatMessages(prev => [...prev, { id: tempId, sender, source: sender === 'user' ? 'cliente' : 'sistema', authorLabel: sender === 'user' ? 'Você' : 'Capitão Capião', text: clean, timestamp: stamp() }]);
     if (sender !== 'user') return;
 
@@ -730,7 +718,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             'Content-Type': 'application/json',
             ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
           },
-          body: JSON.stringify({ message: clean, conversationId: getChatConversationId() }),
+          body: JSON.stringify({ message: clean, conversationId: getChatConversationId(), idempotencyKey: messageKey }),
           signal: controller.signal,
         });
         if (res.status === 429) return { text: "Você mandou muitas mensagens seguidas. Aguarde um minutinho e tente de novo, por favor.", autoReply: false, rateLimited: true, messages: [] };
@@ -799,12 +787,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       ];
 
-      await clientUploadPixReceipt(orderId, base64Receipt, updatedHistory);
-      setOrders(prev => prev.map(ord => ord.id === orderId ? { ...ord, pixReceipt: base64Receipt, pixConfirmed: false, statusHistory: updatedHistory } : ord));
+      const saved = await clientUploadPixReceipt(orderId, base64Receipt, updatedHistory);
+      setOrders(prev => prev.map(ord => ord.id === orderId ? { ...saved, pixReceipt: saved.pixReceipt ?? base64Receipt, hasPixReceipt: true } : ord));
       addNotification("Comprovante Enviado! 📄", "Seu comprovante PIX foi enviado com sucesso e está em análise!");
     } catch (err: any) {
       console.error("Erro ao fazer upload do comprovante PIX:", err);
       addNotification("Comprovante não enviado ❌", err.message || "O comprovante não foi enviado ao servidor. Tente novamente.");
+      throw err;
     }
   };
 
@@ -823,12 +812,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       ];
 
-      await clientConfirmPixPayment(orderId, updatedHistory);
-      setOrders(prev => prev.map(ord => ord.id === orderId ? { ...ord, status: "Preparando", pixConfirmed: true, statusHistory: updatedHistory } : ord));
+      const saved = await clientConfirmPixPayment(orderId, updatedHistory);
+      setOrders(prev => prev.map(ord => ord.id === orderId ? { ...saved, pixReceipt: saved.pixReceipt ?? ord.pixReceipt, address: { ...saved.address, cpf: saved.address?.cpf ?? ord.address?.cpf } } : ord));
       addNotification("Pagamento Confirmado! ✅", `O pedido ${orderId} foi confirmado e enviado para separação!`);
     } catch (err: any) {
       console.error("Erro ao confirmar pagamento PIX:", err);
       addNotification("PIX não confirmado ❌", err.message || "O PIX não foi confirmado no servidor. Tente novamente.");
+      throw err;
     }
   };
 
@@ -1146,6 +1136,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       toggleFavorite,
       placeOrder,
       refreshOrders,
+      loadOrderDetail,
       addManualOrder,
       validateCoupon,
       updateOrderStatus,

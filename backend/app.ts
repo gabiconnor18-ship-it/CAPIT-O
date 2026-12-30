@@ -568,6 +568,70 @@ app.delete("/api/products/:id", ...managerOnly, async (req, res) => {
 });
 
 
+// Avaliação de produto: cliente logado, gravada no banco de verdade
+// (nada de "publicada" só na tela). Nome vem do perfil/token, não do corpo.
+app.post(
+  "/api/products/:id/reviews",
+  rateLimit(10, "product-review"),
+  ...authenticated,
+  async (req, res) => {
+    const rating = Number(req.body?.rating);
+    const comment = cleanString(req.body?.comment, 500);
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5 || !comment) {
+      return res.status(400).json({
+        error: "Avaliação inválida: escolha de 1 a 5 estrelas e escreva um comentário curto.",
+      });
+    }
+    try {
+      const { data: product, error: readError } = await supabaseAdmin!
+        .from("products")
+        .select("id, reviews, is_active")
+        .eq("id", req.params.id)
+        .maybeSingle();
+      if (readError) throw readError;
+      if (!product || product.is_active === false) {
+        return res.status(404).json({ error: "Produto não encontrado." });
+      }
+      let userName = "Cliente";
+      const { data: profile } = await supabaseAdmin!
+        .from("customers")
+        .select("name")
+        .eq("id", req.authUser!.id)
+        .maybeSingle();
+      userName = cleanString(profile?.name, 80) || userName;
+      const reviews = Array.isArray(product.reviews) ? product.reviews : [];
+      const review = {
+        id: `rev-${crypto.randomUUID()}`,
+        userName,
+        rating,
+        comment,
+        date: new Date().toISOString().split("T")[0],
+      };
+      const updatedReviews = [review, ...reviews].slice(0, 200);
+      const avgRating = Number(
+        (
+          updatedReviews.reduce(
+            (sum: number, r: any) => sum + (Number(r?.rating) || 0),
+            0
+          ) / updatedReviews.length
+        ).toFixed(1)
+      );
+      const { data, error } = await supabaseAdmin!
+        .from("products")
+        .update({ reviews: updatedReviews, rating: avgRating })
+        .eq("id", req.params.id)
+        .select()
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) return res.status(404).json({ error: "Produto não encontrado." });
+      return res.status(201).json(db.mapProductFromDb(data));
+    } catch (error) {
+      console.error("Erro ao publicar avaliação:", error);
+      return res.status(500).json({ error: "Erro ao publicar avaliação." });
+    }
+  }
+);
+
 // ---------------------------------------------------------------------------
 // PAGAMENTOS — config pública (só diz se o PIX está ativo; nenhuma chave)
 // ---------------------------------------------------------------------------
@@ -1265,7 +1329,57 @@ type OrderWithCustomer = Order & {
 function mapOrderRow(row: any): OrderWithCustomer {
   const order = db.mapOrderFromDb(row);
   const customerId = row?.customer_id ?? null;
-  return { ...order, customer_id: customerId, customerId };
+  return {
+    ...order,
+    customer_id: customerId,
+    customerId,
+    hasPixReceipt:
+      row?.has_pix_receipt === true || Boolean(row?.pix_receipt),
+  } as OrderWithCustomer;
+}
+
+/**
+ * Versão leve para listagem/polling: sem comprovante PIX, sem QR base64 e
+ * sem o CPF (só a flag de que pediu CPF na nota). Comprovante e CPF vão
+ * apenas no detalhe do pedido (GET /api/orders/:id) e na impressão.
+ */
+function mapOrderListRow(row: any): OrderWithCustomer {
+  const mapped = mapOrderRow(row);
+  const address = { ...(mapped.address || {}) } as Record<string, unknown>;
+  delete address.cpf;
+  return {
+    ...mapped,
+    address: address as Order["address"],
+    pixReceipt: undefined,
+    pixQrCodeBase64: null,
+  };
+}
+
+/** Chave de idempotência do cliente (header ou corpo), validada. */
+function parseIdempotencyKey(req: Request): string | null {
+  const header = req.headers["idempotency-key"];
+  const raw =
+    (typeof header === "string" && header) ||
+    (isRecord(req.body) && typeof req.body.idempotencyKey === "string"
+      ? req.body.idempotencyKey
+      : null);
+  if (!raw) return null;
+  const key = raw.trim();
+  return /^[A-Za-z0-9_-]{8,100}$/.test(key) ? key : null;
+}
+
+function isMissingDbObject(error: any): boolean {
+  const msg = String(error?.message || "").toLowerCase();
+  return (
+    error?.code === "42703" || // coluna inexistente
+    error?.code === "42P01" || // tabela/view inexistente
+    error?.code === "42883" || // função inexistente
+    error?.code === "PGRST202" || // RPC não encontrada no schema cache
+    error?.code === "PGRST204" ||
+    error?.code === "PGRST205" ||
+    msg.includes("does not exist") ||
+    msg.includes("could not find")
+  );
 }
 
 async function fetchOrderById(id: string): Promise<any | null> {
@@ -1280,18 +1394,58 @@ async function fetchOrderById(id: string): Promise<any | null> {
 
 app.get("/api/orders", ...authenticated, async (req, res) => {
   try {
-    let query = supabaseAdmin!.from("orders").select("*");
-    if (!req.staffRole) {
-      // Cliente só enxerga os próprios pedidos (fail closed p/ legados
-      // sem customer_id: não aparecem para clientes, só para admin).
-      query = query.eq("customer_id", req.authUser!.id);
+    // Paginado e leve: padrão 200 mais recentes (polling do admin a cada
+    // 20s), teto de 500 por página. Sem comprovante/QR base64/CPF na lista.
+    const limitRaw = Number(req.query.limit);
+    const offsetRaw = Number(req.query.offset);
+    const limit = Number.isInteger(limitRaw) && limitRaw > 0
+      ? Math.min(limitRaw, 500)
+      : 200;
+    const offset = Number.isInteger(offsetRaw) && offsetRaw > 0
+      ? Math.min(offsetRaw, 100_000)
+      : 0;
+
+    const buildQuery = (source: string) => {
+      let query = supabaseAdmin!.from(source).select("*");
+      if (!req.staffRole) {
+        // Cliente só enxerga os próprios pedidos (fail closed p/ legados
+        // sem customer_id: não aparecem para clientes, só para a equipe).
+        query = query.eq("customer_id", req.authUser!.id);
+      }
+      return query
+        .order("created_at", { ascending: false })
+        .range(offset, offset + limit - 1);
+    };
+
+    // View orders_list (CORRECOES_MEDIAS.sql) já nasce sem os campos
+    // pesados; sem ela, lê a tabela e retira os campos na resposta.
+    let { data, error } = await buildQuery("orders_list");
+    if (error && isMissingDbObject(error)) {
+      ({ data, error } = await buildQuery("orders"));
     }
-    const { data, error } = await query;
     if (error) throw error;
-    return res.json((data || []).map(mapOrderRow));
+    return res.json((data || []).map(mapOrderListRow));
   } catch (error) {
     console.error("Erro ao listar pedidos:", error);
     return res.status(500).json({ error: "Erro ao listar pedidos." });
+  }
+});
+
+// Detalhe completo de UM pedido (comprovante e CPF inclusos): equipe ou
+// o próprio cliente dono do pedido.
+app.get("/api/orders/:id", ...authenticated, async (req, res) => {
+  try {
+    const existing = await fetchOrderById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: "Pedido não encontrado." });
+    }
+    if (!req.staffRole && existing.customer_id !== req.authUser!.id) {
+      return res.status(403).json({ error: "Você só pode ver os seus pedidos." });
+    }
+    return res.json(mapOrderRow(existing));
+  } catch (error) {
+    console.error("Erro ao buscar pedido:", error);
+    return res.status(500).json({ error: "Erro ao buscar pedido." });
   }
 });
 
@@ -1431,29 +1585,85 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
       quantity,
     }));
 
+    // Idempotência: mesma chave (retry de rede/duas abas) = mesmo pedido.
+    // A chave é escopada pelo cliente para ninguém colidir com outro.
+    const rawIdempotencyKey = parseIdempotencyKey(req);
+    const idempotencyKey = rawIdempotencyKey
+      ? `site:${req.authUser!.id}:${rawIdempotencyKey}`
+      : null;
+    const fetchByIdempotencyKey = async (): Promise<any | null> => {
+      if (!idempotencyKey) return null;
+      const { data, error } = await supabaseAdmin!
+        .from("orders")
+        .select("*")
+        .eq("idempotency_key", idempotencyKey)
+        .eq("customer_id", req.authUser!.id)
+        .maybeSingle();
+      if (error) {
+        if (isMissingDbObject(error)) return null; // SQL ainda não executado
+        throw error;
+      }
+      return data;
+    };
+
     // Criação transacional no Postgres: valida preço/estoque/cupom, baixa
-    // estoque, debita/credita cashback e insere o pedido — tudo ou nada.
-    // Total/preços do cliente são ignorados.
+    // estoque, debita o cashback usado e insere o pedido — tudo ou nada.
+    // O cashback/pontos GANHOS só são creditados na confirmação do
+    // pagamento ou na entrega. Total/preços do cliente são ignorados.
     let rpcResult: any = null;
     let lastError: any = null;
     for (let attempt = 0; attempt < 3 && !rpcResult; attempt++) {
       const orderId = `PED-${crypto.randomInt(100000, 1000000)}`;
-      const { data, error } = await supabaseAdmin!.rpc(
+      const rpcArgs: Record<string, unknown> = {
+        p_customer_id: req.authUser!.id,
+        p_order_id: orderId,
+        p_items: rpcItems,
+        p_payment_method: paymentMethod,
+        p_delivery_option: deliveryOption,
+        p_address: address,
+        p_coupon_code: couponCode,
+        p_use_cashback: useCashback,
+        p_tracking_code: `CAP-${crypto.randomBytes(4).toString("hex").toUpperCase()}`,
+        p_idempotency_key: idempotencyKey,
+      };
+      let { data, error } = await supabaseAdmin!.rpc(
         "create_order_transaction",
-        {
-          p_customer_id: req.authUser!.id,
-          p_order_id: orderId,
-          p_items: rpcItems,
-          p_payment_method: paymentMethod,
-          p_delivery_option: deliveryOption,
-          p_address: address,
-          p_coupon_code: couponCode,
-          p_use_cashback: useCashback,
-          p_tracking_code: `CAP-${crypto.randomBytes(4).toString("hex").toUpperCase()}`,
-        }
+        rpcArgs
       );
+      if (error && isMissingDbObject(error)) {
+        // CORRECOES_MEDIAS.sql ainda não executado: RPC antiga (sem a
+        // chave). O pedido funciona como antes até o SQL rodar.
+        const { p_idempotency_key: _ignored, ...legacyArgs } = rpcArgs;
+        ({ data, error } = await supabaseAdmin!.rpc(
+          "create_order_transaction",
+          legacyArgs
+        ));
+      }
       if (!error) {
         rpcResult = data;
+      } else if (
+        error.code === "23505" &&
+        String(error.message || "").includes("idempotency")
+      ) {
+        // Corrida entre duas requisições com a mesma chave: a outra
+        // venceu; devolve o pedido dela em vez de duplicar.
+        const existing = await fetchByIdempotencyKey();
+        if (existing) {
+          const { data: profile } = await supabaseAdmin!
+            .from("customers")
+            .select("cashback, loyalty_points")
+            .eq("id", req.authUser!.id)
+            .maybeSingle();
+          rpcResult = {
+            order: existing,
+            cashback_balance: Number(profile?.cashback ?? 0),
+            loyalty_points_balance: Number(profile?.loyalty_points ?? 0),
+            duplicate: true,
+          };
+        } else {
+          lastError = error;
+          break;
+        }
       } else {
         lastError = error;
         if (error.code !== "23505") break; // colisão de id: tenta outro
@@ -1477,10 +1687,26 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
       cashbackBalance: Number(rpcResult.cashback_balance ?? 0),
       loyaltyPointsBalance: Number(rpcResult.loyalty_points_balance ?? 0),
     };
+    const isDuplicate = rpcResult.duplicate === true;
+    if (isDuplicate && orderRow.reversed_at) {
+      // A tentativa original foi estornada (ex.: PIX não gerado): esta
+      // chave não vale mais; o cliente tenta de novo como nova compra.
+      return res.status(409).json({
+        error:
+          "Esta tentativa de pedido foi cancelada. Confira o carrinho e finalize novamente.",
+        code: "ORDER_REVERSED",
+      });
+    }
 
     // PIX com total > 0: cria a cobrança dinâmica no Mercado Pago. Se a
     // cobrança falhar, estorna o pedido (estoque/cashback/cupom) e avisa.
-    if (paymentMethod === "PIX" && Number(orderRow.total) > 0) {
+    // Pedido duplicado que já tem cobrança não gera outra.
+    if (
+      paymentMethod === "PIX" &&
+      Number(orderRow.total) > 0 &&
+      !orderRow.payment_id &&
+      !orderRow.pix_confirmed
+    ) {
       try {
         const charge = await createPixCharge({
           orderId: orderRow.id,
@@ -1542,7 +1768,9 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
       }
     }
 
-    return res.status(201).json({ ...mapOrderRow(orderRow), ...balances });
+    return res
+      .status(isDuplicate ? 200 : 201)
+      .json({ ...mapOrderRow(orderRow), ...balances, duplicate: isDuplicate });
   } catch (error) {
     console.error("Erro ao registrar pedido:", error);
     return res.status(500).json({ error: "Erro ao registrar pedido." });
@@ -1702,6 +1930,32 @@ app.post(
         );
       }
 
+      // Idempotência do PDV: mesma chave = mesmo pedido, sem baixar o
+      // estoque de novo (retry de rede, clique duplo, duas abas).
+      const rawManualKey = parseIdempotencyKey(req);
+      const manualIdempotencyKey = rawManualKey
+        ? `manual:${req.authUser!.id}:${rawManualKey}`
+        : null;
+      const fetchManualByKey = async (): Promise<any | null> => {
+        if (!manualIdempotencyKey) return null;
+        const { data, error } = await supabaseAdmin!
+          .from("orders")
+          .select("*")
+          .eq("idempotency_key", manualIdempotencyKey)
+          .maybeSingle();
+        if (error) {
+          if (isMissingDbObject(error)) return null;
+          throw error;
+        }
+        return data;
+      };
+      const existingManual = await fetchManualByKey();
+      if (existingManual) {
+        return res
+          .status(200)
+          .json({ ...mapOrderRow(existingManual), duplicate: true });
+      }
+
       // Produtos do banco (preço/estoque reais), em ordem de id.
       const productIds = [...quantityByProduct.keys()].sort();
       const { data: productRows, error: productsError } = await supabaseAdmin!
@@ -1786,39 +2040,64 @@ app.post(
           : "pending";
       let orderRow: any = null;
       let lastError: any = null;
+      let includeIdempotencyKey = Boolean(manualIdempotencyKey);
       for (let attempt = 0; attempt < 3 && !orderRow; attempt++) {
+        const insertRow: Record<string, unknown> = {
+          id: `PED-${crypto.randomInt(100000, 1000000)}`,
+          customer_id: null,
+          date: stamp,
+          items: itemsSnapshot,
+          total: subtotal,
+          status: "Preparando",
+          payment_method: paymentMethod,
+          delivery_option: isDelivery ? "Entrega" : "Retirada na Loja",
+          address,
+          tracking_code: `CAP-${crypto.randomBytes(4).toString("hex").toUpperCase()}`,
+          status_history: [{
+            status: "Preparando",
+            date: stamp,
+            description: "Pedido cadastrado manualmente no PDV.",
+          }],
+          pix_confirmed: paid && paymentMethod === "PIX",
+          subtotal,
+          shipping_cost: 0,
+          coupon_discount: 0,
+          cashback_used: 0,
+          cashback_earned: 0,
+          loyalty_points_earned: 0,
+          payment_status: paymentStatus,
+          paid_at: paid ? new Date().toISOString() : null,
+        };
+        if (includeIdempotencyKey) {
+          insertRow.idempotency_key = manualIdempotencyKey;
+        }
         const { data, error } = await supabaseAdmin!
           .from("orders")
-          .insert([{
-            id: `PED-${crypto.randomInt(100000, 1000000)}`,
-            customer_id: null,
-            date: stamp,
-            items: itemsSnapshot,
-            total: subtotal,
-            status: "Preparando",
-            payment_method: paymentMethod,
-            delivery_option: isDelivery ? "Entrega" : "Retirada na Loja",
-            address,
-            tracking_code: `CAP-${crypto.randomBytes(4).toString("hex").toUpperCase()}`,
-            status_history: [{
-              status: "Preparando",
-              date: stamp,
-              description: "Pedido cadastrado manualmente no PDV.",
-            }],
-            pix_confirmed: paid && paymentMethod === "PIX",
-            subtotal,
-            shipping_cost: 0,
-            coupon_discount: 0,
-            cashback_used: 0,
-            cashback_earned: 0,
-            loyalty_points_earned: 0,
-            payment_status: paymentStatus,
-            paid_at: paid ? new Date().toISOString() : null,
-          }])
+          .insert([insertRow])
           .select()
           .single();
-        if (!error) orderRow = data;
-        else {
+        if (!error) {
+          orderRow = data;
+        } else if (includeIdempotencyKey && isMissingDbObject(error)) {
+          // SQL ainda não executado: cadastra sem a chave, como antes.
+          includeIdempotencyKey = false;
+          attempt -= 1;
+        } else if (
+          error.code === "23505" &&
+          String(error.message || "").includes("idempotency")
+        ) {
+          // Outra requisição com a mesma chave venceu: desfaz a baixa
+          // de estoque desta e devolve o pedido já cadastrado.
+          await rollbackStock();
+          const existing = await fetchManualByKey();
+          if (existing) {
+            return res
+              .status(200)
+              .json({ ...mapOrderRow(existing), duplicate: true });
+          }
+          lastError = error;
+          break;
+        } else {
           lastError = error;
           if (error.code !== "23505") break; // colisão de id: tenta outro
         }
@@ -1875,6 +2154,17 @@ async function updateOrderStatusHandler(req: Request, res: Response) {
       .select()
       .single();
     if (error) throw error;
+    if (status === "Entregue") {
+      // Pagar na entrega: cashback/pontos só entram agora, na entrega
+      // (PIX confirmado já creditou na confirmação; a RPC é idempotente).
+      const { error: creditError } = await supabaseAdmin!.rpc(
+        "credit_order_rewards",
+        { p_order_id: req.params.id }
+      );
+      if (creditError && !isMissingDbObject(creditError)) {
+        console.error("Erro ao creditar cashback na entrega:", creditError);
+      }
+    }
     return res.json(mapOrderRow(data));
   } catch (error) {
     console.error("Erro ao atualizar status do pedido:", error);
@@ -1888,8 +2178,13 @@ async function updateOrderStatusHandler(req: Request, res: Response) {
 app.put("/api/orders/:id/status", ...staffOnly, updateOrderStatusHandler);
 app.patch("/api/orders/:id/status", ...staffOnly, updateOrderStatusHandler);
 
-// Comprovante PIX: dono do pedido ou admin.
-app.put("/api/orders/:id/pix-receipt", ...authenticated, async (req, res) => {
+// Comprovante PIX: dono do pedido ou admin, com limite de frequência
+// (imagem grande não pode virar enxurrada) e sem desconfirmar pago.
+app.put(
+  "/api/orders/:id/pix-receipt",
+  rateLimit(5, "pix-receipt"),
+  ...authenticated,
+  async (req, res) => {
   const pixReceipt = req.body?.pixReceipt;
   if (
     typeof pixReceipt !== "string" ||
@@ -1908,6 +2203,16 @@ app.put("/api/orders/:id/pix-receipt", ...authenticated, async (req, res) => {
       return res
         .status(403)
         .json({ error: "Você só pode enviar comprovante dos seus pedidos." });
+    }
+    if (
+      existing.pix_confirmed ||
+      existing.payment_status === "approved" ||
+      existing.payment_status === "paid"
+    ) {
+      // Reenvio não "desconfirma" pagamento já confirmado/pago.
+      return res.status(409).json({
+        error: "Pagamento já confirmado. Não é preciso enviar comprovante.",
+      });
     }
     const updatedHistory = [
       ...(Array.isArray(existing.status_history) ? existing.status_history : []),
@@ -2060,6 +2365,7 @@ interface ChatRow {
   lida_admin: boolean;
   lida_cliente: boolean;
   created_at: string;
+  client_message_id?: string | null;
 }
 
 function publicChatMessage(row: ChatRow) {
@@ -2089,17 +2395,37 @@ async function insertChatMessages(
     message: string;
     lida_admin: boolean;
     lida_cliente: boolean;
+    client_message_id?: string | null;
   }[]
 ): Promise<ChatRow[] | null> {
   if (!supabaseAdmin) return null;
   try {
-    const { data, error } = await supabaseAdmin
+    let { data, error } = await supabaseAdmin
       .from("chat_messages")
       .insert(rows)
       .select("*");
+    if (error && isMissingDbObject(error) && rows.some(r => r.client_message_id)) {
+      // CORRECOES_MEDIAS.sql ainda não executado: grava sem a chave.
+      const legacyRows = rows.map(({ client_message_id: _ignored, ...rest }) => rest);
+      ({ data, error } = await supabaseAdmin
+        .from("chat_messages")
+        .insert(legacyRows)
+        .select("*"));
+    }
     if (error) throw error;
     return (data || []) as ChatRow[];
-  } catch (err) {
+  } catch (err: any) {
+    // Corrida com a mesma chave: devolve a mensagem que já entrou.
+    const clientRow = rows.find(r => r.client_message_id);
+    if (err?.code === "23505" && clientRow) {
+      const { data } = await supabaseAdmin
+        .from("chat_messages")
+        .select("*")
+        .eq("conversation_id", clientRow.conversation_id)
+        .eq("client_message_id", clientRow.client_message_id)
+        .maybeSingle();
+      if (data) return [data as ChatRow];
+    }
     // Tabela ainda não criada ou banco fora: chat automático não pode quebrar.
     console.error("Chat: não foi possível gravar a conversa:", err);
     return null;
@@ -2263,11 +2589,32 @@ app.post("/api/chat", rateLimit(10, "chat"), async (req, res) => {
     return res.status(400).json({ error: "Conversa inválida." });
   }
   const identity = await optionalChatIdentity(req);
+  // Idempotência da mensagem: retry após timeout reusa a mesma chave e
+  // recebe a mensagem já gravada, sem duplicar na conversa.
+  const clientMessageId = parseIdempotencyKey(req);
 
   // Histórico decide a regra: automática só na 1ª mensagem do cliente.
   // Sem tabela/banco, degrada para o comportamento antigo (automática) —
   // o front também segura a repetição pelo histórico local da sessão.
   const existingRows = await fetchChatRows(conversationId);
+  if (existingRows && clientMessageId) {
+    const dupIndex = existingRows.findIndex(
+      r => r.sender === "cliente" && r.client_message_id === clientMessageId
+    );
+    if (dupIndex >= 0) {
+      const dupRows = existingRows.slice(dupIndex, dupIndex + 2);
+      const autoRow = dupRows.find(r => r.sender === "sistema");
+      return res.json({
+        text: autoRow ? autoRow.message : null,
+        autoReply: Boolean(autoRow),
+        waitingForStore: !autoRow,
+        conversationId,
+        saved: true,
+        duplicate: true,
+        messages: dupRows.map(publicChatMessage),
+      });
+    }
+  }
   if (existingRows) {
     // Checagem preguiçosa da espera antes de gravar a nova mensagem.
     await maybeInsertChatWaitMessage(conversationId, existingRows);
@@ -2281,7 +2628,7 @@ app.post("/api/chat", rateLimit(10, "chat"), async (req, res) => {
     // se passar de 10 min sem resposta, a mensagem de espera entra na
     // próxima checagem (polling do cliente ou lista do admin).
     const saved = await insertChatMessages([
-      { conversation_id: conversationId, sender: "cliente", customer_name: identity.name, customer_email: identity.email, message, lida_admin: false, lida_cliente: true },
+      { conversation_id: conversationId, sender: "cliente", customer_name: identity.name, customer_email: identity.email, message, lida_admin: false, lida_cliente: true, client_message_id: clientMessageId },
     ]);
     return res.json({
       text: null,
@@ -2339,7 +2686,7 @@ Responda à mensagem do usuário respeitando este contexto de forma concisa (má
 
   if (reply) {
     const saved = await insertChatMessages([
-      { conversation_id: conversationId, sender: "cliente", customer_name: identity.name, customer_email: identity.email, message, lida_admin: false, lida_cliente: true },
+      { conversation_id: conversationId, sender: "cliente", customer_name: identity.name, customer_email: identity.email, message, lida_admin: false, lida_cliente: true, client_message_id: clientMessageId },
       { conversation_id: conversationId, sender: "sistema", message: reply.slice(0, 2000), lida_admin: true, lida_cliente: true },
     ]);
     return res.json({
@@ -2392,7 +2739,7 @@ Responda à mensagem do usuário respeitando este contexto de forma concisa (má
   }
 
   const saved = await insertChatMessages([
-    { conversation_id: conversationId, sender: "cliente", customer_name: identity.name, customer_email: identity.email, message, lida_admin: false, lida_cliente: true },
+    { conversation_id: conversationId, sender: "cliente", customer_name: identity.name, customer_email: identity.email, message, lida_admin: false, lida_cliente: true, client_message_id: clientMessageId },
     { conversation_id: conversationId, sender: "sistema", message: (reply || "").slice(0, 2000), lida_admin: true, lida_cliente: true },
   ]);
   return res.json({

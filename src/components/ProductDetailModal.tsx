@@ -23,6 +23,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState("");
   const [submitSuccess, setSubmitSuccess] = useState(false);
+  const [submitError, setSubmitError] = useState("");
 
   const isFav = favorites.includes(product.id);
   const isPromo = product.promoPrice !== undefined;
@@ -44,13 +45,19 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     setQty(prev => Math.max(1, Math.min(prev + val, product.stock)));
   };
 
-  const handleReviewSubmit = (e: React.FormEvent) => {
+  const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!comment.trim()) return;
-    addReview(product.id, rating, comment);
-    setComment("");
-    setSubmitSuccess(true);
-    setTimeout(() => setSubmitSuccess(false), 3000);
+    setSubmitError("");
+    try {
+      // Só comemora depois que o servidor grava a avaliação.
+      await addReview(product.id, rating, comment);
+      setComment("");
+      setSubmitSuccess(true);
+      setTimeout(() => setSubmitSuccess(false), 3000);
+    } catch (err: any) {
+      setSubmitError(err?.message || "Avaliação não publicada. Entre na sua conta e tente de novo.");
+    }
   };
 
   return (
@@ -310,6 +317,9 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 </button>
               </div>
               
+              {submitError && (
+                <p className="text-[9px] text-red-600 dark:text-red-400 font-bold">{submitError}</p>
+              )}
               {submitSuccess && (
                 <p className="text-[9px] text-emerald-600 dark:text-emerald-400 font-bold">✓ Avaliação enviada! Obrigado pelo apoio.</p>
               )}

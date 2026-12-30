@@ -64,6 +64,8 @@ export interface Order {
   trackingCode: string;
   statusHistory: { status: string; date: string; description: string }[];
   pixReceipt?: string;
+  /** Lista leve: só indica que há comprovante; a imagem vem no detalhe. */
+  hasPixReceipt?: boolean;
   pixConfirmed?: boolean;
   /** Detalhamento calculado no servidor (RPC transacional). */
   couponCode?: string | null;

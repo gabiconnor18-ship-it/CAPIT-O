@@ -238,14 +238,14 @@ export function mapProductFromDb(p: any): Product {
     description: p.description || "",
     brand: p.brand || "",
     price: Number(p.price),
-    promoPrice: p.promo_price !== null && p.promo_price !== undefined ? Number(p.promo_price) : undefined,
+    promoPrice: p.promo_price !== null && p.promo_price !== undefined ? Number(p.promo_price) : (p.promoPrice !== null && p.promoPrice !== undefined ? Number(p.promoPrice) : undefined),
     rating: Number(p.rating || 5.0),
     stock: Number(p.stock || 0),
     category: p.category,
     code: p.code,
     image: p.image || "https://images.unsplash.com/photo-1513542789411-b6a5d4f31634?w=500",
     reviews: p.reviews || [],
-    relatedProducts: p.related_products || []
+    relatedProducts: p.related_products ?? p.relatedProducts ?? []
   };
 }
 
@@ -274,13 +274,15 @@ export function mapOrderFromDb(o: any): Order {
     items: o.items || [],
     total: Number(o.total),
     status: o.status,
-    paymentMethod: o.payment_method || "",
-    deliveryOption: o.delivery_option || "",
+    paymentMethod: o.payment_method ?? o.paymentMethod ?? "",
+    deliveryOption: o.delivery_option ?? o.deliveryOption ?? "",
     address: o.address || {},
-    trackingCode: o.tracking_code || "",
-    statusHistory: o.status_history || [],
-    pixReceipt: o.pix_receipt || undefined,
-    pixConfirmed: o.pix_confirmed || false,
+    customerId: o.customer_id ?? o.customerId ?? null,
+    trackingCode: o.tracking_code ?? o.trackingCode ?? "",
+    statusHistory: o.status_history ?? o.statusHistory ?? [],
+    pixReceipt: o.pix_receipt ?? o.pixReceipt ?? undefined,
+    hasPixReceipt: o.has_pix_receipt === true || o.hasPixReceipt === true || Boolean(o.pix_receipt),
+    pixConfirmed: o.pix_confirmed ?? o.pixConfirmed ?? false,
     couponCode: o.coupon_code ?? o.couponCode ?? null,
     subtotal: Number(o.subtotal || 0),
     shippingCost: Number(o.shipping_cost ?? o.shippingCost ?? 0),
@@ -385,20 +387,37 @@ export async function clientGetProducts(): Promise<Product[]> {
   throw new Error("Não foi possível carregar produtos do servidor.");
 }
 
-export async function clientGetOrders(): Promise<Order[]> {
+/** Lista leve: sem comprovante/QR base64/CPF (isso vem no detalhe). */
+function stripOrderListFields(order: Order): Order {
+  const address = { ...(order.address || {}) } as Record<string, unknown>;
+  delete address.cpf;
+  return {
+    ...order,
+    address: address as Order["address"],
+    pixReceipt: undefined,
+    pixQrCodeBase64: null,
+    hasPixReceipt: order.hasPixReceipt === true || Boolean(order.pixReceipt),
+  };
+}
+
+export async function clientGetOrders(limit = 200, offset = 0): Promise<Order[]> {
   try {
-    const data = await safeFetchJson("/api/orders");
-    if (Array.isArray(data)) return data;
+    const data = await safeFetchJson(`/api/orders?limit=${limit}&offset=${offset}`);
+    if (Array.isArray(data)) return data.map((o: any) => stripOrderListFields(mapOrderFromDb(o)));
   } catch (error) {
     console.warn("clientGetOrders: Falha via API, tentando Supabase...", error);
   }
 
   if (supabase) {
     try {
-      const { data, error } = await supabase.from("orders").select("*");
+      const { data, error } = await supabase
+        .from("orders")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .range(offset, offset + limit - 1);
       if (error) throw error;
       if (data) {
-        return data.map(mapOrderFromDb);
+        return data.map((row: any) => stripOrderListFields(mapOrderFromDb(row)));
       }
     } catch (sbError) {
       console.error("clientGetOrders: Falha ao obter do Supabase:", sbError);
@@ -406,6 +425,13 @@ export async function clientGetOrders(): Promise<Order[]> {
   }
 
   throw new Error("Não foi possível carregar pedidos do servidor.");
+}
+
+/** Detalhe completo de um pedido (comprovante e CPF inclusos). */
+export async function clientGetOrder(id: string): Promise<Order> {
+  const data = await safeFetchJson(`/api/orders/${encodeURIComponent(id)}`);
+  if (!data?.id) throw new Error("Pedido não encontrado no servidor.");
+  return mapOrderFromDb(data);
 }
 
 export interface PlaceOrderPayload {
@@ -418,6 +444,8 @@ export interface PlaceOrderPayload {
   /** CPF na nota (opcional; servidor valida). */
   cpfOnInvoice?: boolean;
   cpf?: string;
+  /** Mesma chave em retry = mesmo pedido, sem duplicar. */
+  idempotencyKey?: string;
 }
 
 /**
@@ -426,12 +454,21 @@ export interface PlaceOrderPayload {
  * Supabase, que furaria a transação. Lança erro se não confirmar.
  */
 export async function clientAddOrder(payload: PlaceOrderPayload): Promise<Order> {
-  const data = await safeFetchJson("/api/orders", {
+  const send = () => safeFetchJson("/api/orders", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  return mapOrderFromDb(data);
+  try {
+    return mapOrderFromDb(await send());
+  } catch (error) {
+    // Falha de rede pode ter gravado o pedido: repete UMA vez com a
+    // mesma chave de idempotência — o servidor devolve o mesmo pedido.
+    if (error instanceof TypeError && payload.idempotencyKey) {
+      return mapOrderFromDb(await send());
+    }
+    throw error;
+  }
 }
 
 export interface ManualOrderPayload {
@@ -452,6 +489,8 @@ export interface ManualOrderPayload {
   /** CPF na nota (opcional; servidor valida). */
   cpfOnInvoice?: boolean;
   cpf?: string;
+  /** Mesma chave em retry = mesmo pedido, sem duplicar. */
+  idempotencyKey?: string;
   items: { productId: string; quantity: number }[];
 }
 
@@ -463,13 +502,23 @@ export interface ManualOrderPayload {
 export async function clientCreateManualOrder(
   payload: ManualOrderPayload
 ): Promise<Order> {
-  const data = await safeFetchJson("/api/admin/orders", {
+  const send = () => safeFetchJson("/api/admin/orders", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+  let data: any;
+  try {
+    data = await send();
+  } catch (error) {
+    if (error instanceof TypeError && payload.idempotencyKey) {
+      data = await send();
+    } else {
+      throw error;
+    }
+  }
   if (!data?.id) throw new Error("Resposta inválida ao cadastrar o pedido.");
-  return data as Order;
+  return mapOrderFromDb(data);
 }
 
 /** PIX está ativo? (Mercado Pago configurado no servidor; sem chaves aqui.) */
@@ -637,73 +686,33 @@ export async function clientDeleteCoupon(code: string): Promise<boolean> {
 }
 
 export async function clientUpdateOrderStatus(id: string, status: string, history: any[]): Promise<any> {
-  try {
-    return await safeFetchJson(`/api/orders/${id}/status`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status, description: history[history.length - 1]?.description || "" })
-    });
-  } catch (error) {
-    console.warn("clientUpdateOrderStatus: Falha via API, tentando Supabase...", error);
-  }
-
-  if (supabase) {
-    const { data, error } = await supabase.from("orders").update({
-      status,
-      status_history: history
-    }).eq("id", id).select();
-    if (error) throw new Error(`Status não atualizado no servidor: ${error.message}`);
-    if (data && data[0]) return mapOrderFromDb(data[0]);
-  }
-
-  throw new Error("Não foi possível atualizar o pedido no servidor.");
+  // Só pela API: o backend valida o papel da equipe. Sem fallback direto
+  // no Supabase fingindo sucesso — se recusar, o erro sobe para a tela.
+  const data = await safeFetchJson(`/api/orders/${encodeURIComponent(id)}/status`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status, description: history[history.length - 1]?.description || "" })
+  });
+  return mapOrderFromDb(data);
 }
 
-export async function clientUploadPixReceipt(id: string, pixReceipt: string, history: any[]): Promise<any> {
-  try {
-    return await safeFetchJson(`/api/orders/${id}/pix-receipt`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pixReceipt })
-    });
-  } catch (error) {
-    console.warn("clientUploadPixReceipt: Falha via API, tentando Supabase...", error);
-  }
-
-  if (supabase) {
-    const { data, error } = await supabase.from("orders").update({
-      pix_receipt: pixReceipt,
-      pix_confirmed: false,
-      status_history: history
-    }).eq("id", id).select();
-    if (error) throw new Error(`Comprovante não enviado ao servidor: ${error.message}`);
-    if (data && data[0]) return mapOrderFromDb(data[0]);
-  }
-
-  throw new Error("Comprovante não enviado ao servidor. Tente novamente.");
+export async function clientUploadPixReceipt(id: string, pixReceipt: string, _history: any[]): Promise<any> {
+  // Só pela API (rate limit + não desconfirma pedido pago). Erro sobe.
+  const data = await safeFetchJson(`/api/orders/${encodeURIComponent(id)}/pix-receipt`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pixReceipt })
+  });
+  return mapOrderFromDb(data);
 }
 
-export async function clientConfirmPixPayment(id: string, history: any[]): Promise<any> {
-  try {
-    return await safeFetchJson(`/api/orders/${id}/confirm-pix`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" }
-    });
-  } catch (error) {
-    console.warn("clientConfirmPixPayment: Falha via API, tentando Supabase...", error);
-  }
-
-  if (supabase) {
-    const { data, error } = await supabase.from("orders").update({
-      pix_confirmed: true,
-      status: "Preparando",
-      status_history: history
-    }).eq("id", id).select();
-    if (error) throw new Error(`PIX não confirmado no servidor: ${error.message}`);
-    if (data && data[0]) return mapOrderFromDb(data[0]);
-  }
-
-  throw new Error("PIX não confirmado no servidor. Tente novamente.");
+export async function clientConfirmPixPayment(id: string, _history: any[]): Promise<any> {
+  // Só pela API/RPC (confirma e credita cashback uma vez). Erro sobe.
+  const data = await safeFetchJson(`/api/orders/${encodeURIComponent(id)}/confirm-pix`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" }
+  });
+  return mapOrderFromDb(data);
 }
 
 /**
@@ -797,8 +806,17 @@ export async function clientDeleteProduct(productId: string): Promise<boolean> {
   }
 
   if (supabase) {
-    const { error } = await supabase.from("products").delete().eq("id", productId);
+    // Delete sem linhas afetadas NÃO é sucesso (ex.: gerente sem RLS de
+    // escrita): confere o que foi apagado antes de dizer que removeu.
+    const { data, error } = await supabase
+      .from("products")
+      .delete()
+      .eq("id", productId)
+      .select("id");
     if (error) throw new Error(`Produto não removido no servidor: ${error.message}`);
+    if (!data || data.length === 0) {
+      throw new Error("Produto não removido: seu perfil não tem permissão ou ele já foi excluído.");
+    }
     return true;
   }
 
@@ -948,4 +966,22 @@ export async function clientAdminTeamRemove(userId: string): Promise<TeamListRes
   return safeFetchJson(`/api/admin/team/${encodeURIComponent(userId)}`, {
     method: "DELETE",
   });
+}
+
+/** Avaliação gravada no servidor; erro sobe (nada de "publicada" local). */
+export async function clientAddReview(
+  productId: string,
+  rating: number,
+  comment: string
+): Promise<Product> {
+  const data = await safeFetchJson(
+    `/api/products/${encodeURIComponent(productId)}/reviews`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rating, comment }),
+    }
+  );
+  if (!data?.id) throw new Error("Avaliação não publicada no servidor.");
+  return mapProductFromDb(data);
 }

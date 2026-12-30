@@ -241,7 +241,7 @@ interface MenuGroup { title?: string; items: MenuItem[]; }
 
 export const AdminPanel: React.FC<{ userEmail?: string; userName?: string; staffRole?: StaffRole; onLogout?: () => void }> = ({ userEmail, userName, staffRole: staffRoleProp = 'admin', onLogout }) => {
   const staffRole = staffRoleProp as StaffRole;
-  const { products, addProduct, updateProduct, deleteProduct, orders, refreshOrders, addManualOrder, confirmPixPayment, updateOrderStatus, coupons, addCoupon, toggleCouponStatus, deleteCoupon } = useApp();
+  const { products, addProduct, updateProduct, deleteProduct, orders, refreshOrders, loadOrderDetail, addManualOrder, confirmPixPayment, updateOrderStatus, coupons, addCoupon, toggleCouponStatus, deleteCoupon } = useApp();
   const [module, setModule] = useState<ModuleId>('home');
   const [period, setPeriod] = useState<PeriodId>('today');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -278,9 +278,22 @@ export const AdminPanel: React.FC<{ userEmail?: string; userName?: string; staff
   const enqueuePrint = (order: Order | null, settings: PrinterSettings = printerSettingsRef.current) =>
     setPrintQueue(q => [...q, { order, settings }]);
 
-  /** Botão Imprimir (manual): imprime sempre, mesmo se já saiu automático. */
-  const printOrder = (order: Order | null, settings?: PrinterSettings) =>
-    enqueuePrint(order, settings ?? printerSettingsRef.current);
+  /**
+   * Botão Imprimir (manual): imprime sempre, mesmo se já saiu automático.
+   * A lista é leve (sem CPF/comprovante): busca o detalhe antes de
+   * imprimir para a comanda sair completa; sem rede, imprime o que tem.
+   */
+  const printOrder = (order: Order | null, settings?: PrinterSettings) => {
+    const chosen = settings ?? printerSettingsRef.current;
+    if (!order) { enqueuePrint(null, chosen); return; }
+    if (order.address?.cpf || !order.address?.cpfOnInvoice) {
+      enqueuePrint(order, chosen);
+      return;
+    }
+    loadOrderDetail(order.id)
+      .then(detail => enqueuePrint(detail, chosen))
+      .catch(() => enqueuePrint(order, chosen));
+  };
 
   // Fila: um cupom/comanda por vez, na janela de impressão do navegador.
   useEffect(() => {
@@ -344,7 +357,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; userName?: string; staff
           setNewOrderAlert(novos.length === 1
             ? `Pedido novo ${orderNumber(novos[0])} — comanda na fila de impressão.`
             : `${novos.length} pedidos novos — comandas na fila de impressão.`);
-          novos.forEach(o => { markPrinted(String(o.id)); enqueuePrint(o); });
+          novos.forEach(o => { markPrinted(String(o.id)); printOrder(o); });
         }
       } catch { /* rede: tenta de novo no próximo ciclo */ }
     };
@@ -831,8 +844,8 @@ function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPix
   onGoCatalog: () => void;
   refreshOrders: () => Promise<Order[]>;
   addManualOrder: (payload: ManualOrderPayload) => Promise<Order>;
-  confirmPixPayment: (id: string) => void;
-  updateOrderStatus: (id: string, status: Order['status']) => void;
+  confirmPixPayment: (id: string) => Promise<void>;
+  updateOrderStatus: (id: string, status: Order['status']) => Promise<void>;
   printerSettings: PrinterSettings;
   onPrintOrder: (order: Order) => void;
 }) {
@@ -1389,12 +1402,23 @@ const OrderCard: React.FC<{
   order: Order;
   open: boolean;
   onToggle: () => void;
-  confirmPixPayment: (id: string) => void;
-  updateOrderStatus: (id: string, status: Order['status']) => void;
+  confirmPixPayment: (id: string) => Promise<void>;
+  updateOrderStatus: (id: string, status: Order['status']) => Promise<void>;
   onPrintOrder: (order: Order) => void;
 }> = ({ order, open, onToggle, confirmPixPayment, updateOrderStatus, onPrintOrder }) => {
   const next = NEXT_STATUS[order.status];
   const isPixPending = order.paymentMethod === 'PIX' && !order.pixConfirmed;
+  const hasReceipt = Boolean(order.pixReceipt || order.hasPixReceipt);
+  const { loadOrderDetail } = useApp();
+  // Lista leve: ao abrir, busca comprovante/CPF no detalhe (uma vez).
+  useEffect(() => {
+    if (!open) return;
+    const needsDetail =
+      (hasReceipt && !order.pixReceipt) ||
+      (order.address?.cpfOnInvoice && !order.address?.cpf);
+    if (needsDetail) loadOrderDetail(order.id).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, order.id]);
   const itemsCount = (order.items || []).reduce((a, i) => a + i.quantity, 0);
   const statusBadge: Record<Order['status'], string> = {
     Pendente: 'bg-amber-100 text-amber-700',
@@ -1404,7 +1428,7 @@ const OrderCard: React.FC<{
   };
 
   return (
-    <div className={`bg-white rounded-2xl border shadow-xs p-4 space-y-2.5 ${isPixPending && order.pixReceipt ? 'border-amber-400 ring-2 ring-amber-400/20' : 'border-gray-200'}`}>
+    <div className={`bg-white rounded-2xl border shadow-xs p-4 space-y-2.5 ${isPixPending && hasReceipt ? 'border-amber-400 ring-2 ring-amber-400/20' : 'border-gray-200'}`}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
@@ -1462,7 +1486,7 @@ const OrderCard: React.FC<{
         {next && (
           <button
             type="button"
-            onClick={() => updateOrderStatus(order.id, next.status)}
+            onClick={() => { void updateOrderStatus(order.id, next.status).catch((err: any) => window.alert(err?.message || 'Status não atualizado no servidor. Tente de novo.')); }}
             className={`flex-1 font-extrabold py-2.5 rounded-xl text-xs cursor-pointer transition-all active:scale-[0.98] ${
               next.status === 'Entregue' ? 'bg-emerald-600 hover:bg-emerald-500 text-white' : 'bg-orange-500 hover:bg-orange-400 text-white'
             }`}
@@ -1502,14 +1526,16 @@ const OrderCard: React.FC<{
               <div className="bg-amber-500/5 border border-amber-300/40 rounded-2xl p-3 space-y-2">
                 <p className="font-bold text-gray-800 flex items-center gap-1.5">
                   <Clock className="w-4 h-4 text-orange-500" />
-                  {order.pixReceipt ? 'Comprovante anexado — confira e confirme' : 'Aguardando confirmação do PIX'}
+                  {hasReceipt ? 'Comprovante anexado — confira e confirme' : 'Aguardando confirmação do PIX'}
                 </p>
-                {order.pixReceipt?.startsWith('data:image/') && (
+                {order.pixReceipt?.startsWith('data:image/') ? (
                   <img src={order.pixReceipt} alt="Comprovante enviado pelo cliente" className="w-full max-h-36 object-contain rounded-lg border border-gray-100" />
-                )}
+                ) : hasReceipt ? (
+                  <p className="text-gray-500">Carregando o comprovante…</p>
+                ) : null}
                 <button
                   type="button"
-                  onClick={() => confirmPixPayment(order.id)}
+                  onClick={() => { void confirmPixPayment(order.id).catch((err: any) => window.alert(err?.message || 'PIX não confirmado no servidor. Tente de novo.')); }}
                   className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold px-4 py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all"
                 >
                   <CheckCircle2 className="w-4 h-4" /> Confirmar PIX manualmente
@@ -1529,7 +1555,7 @@ const OrderCard: React.FC<{
                 <button
                   key={st}
                   type="button"
-                  onClick={() => updateOrderStatus(order.id, st)}
+                  onClick={() => { void updateOrderStatus(order.id, st).catch((err: any) => window.alert(err?.message || 'Status não atualizado no servidor. Tente de novo.')); }}
                   className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold cursor-pointer transition-colors ${order.status === st ? 'bg-[#0B3D91] text-white' : 'bg-gray-100 hover:bg-gray-200 text-gray-600'}`}
                 >
                   {STATUS_LABEL[st]}

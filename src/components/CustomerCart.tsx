@@ -13,11 +13,14 @@ import { isValidCpf, maskCpfInput, cpfDigits } from '../cpf';
 interface CustomerCartProps {
   onBackToShopping: () => void;
   onNavigateToProfile: () => void;
+  /** Abre o login (sem perder carrinho/opções) quando finalizar sem conta. */
+  onRequireLogin?: () => void;
 }
 
 export const CustomerCart: React.FC<CustomerCartProps> = ({
   onBackToShopping,
-  onNavigateToProfile
+  onNavigateToProfile,
+  onRequireLogin
 }) => {
   const { 
     cart,
@@ -50,6 +53,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
   const [cpfInput, setCpfInput] = useState("");
   const [cpfError, setCpfError] = useState("");
   const [placingOrder, setPlacingOrder] = useState(false);
+  const [orderNote, setOrderNote] = useState("");
   const [checkingPix, setCheckingPix] = useState(false);
   
   // Coupon state
@@ -209,6 +213,13 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
 
   const handleFinalizeOrder = async () => {
     setOrderError("");
+    if (!isLogged) {
+      // Sem login não cria pedido: abre o login com aviso claro e
+      // mantém carrinho e opções escolhidas para finalizar depois.
+      setOrderError("Entre na sua conta para finalizar o pedido. Seu carrinho e suas escolhas ficam guardados aqui.");
+      onRequireLogin?.();
+      return;
+    }
     if (!isPickup && !selectedAddressValid) {
       setOrderError("Cadastre e selecione um endereço de entrega para finalizar, ou escolha Retirada na Loja.");
       setShowAddressForm(true);
@@ -226,7 +237,8 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
         deliveryOption,
         selectedAddressId,
         appliedCoupon?.code || null,
-        { cpfOnInvoice, cpf: cpfOnInvoice ? cpfDigits(cpfInput) : undefined }
+        { cpfOnInvoice, cpf: cpfOnInvoice ? cpfDigits(cpfInput) : undefined },
+        orderNote.trim()
       );
       setPlacedOrder(order);
       const expiresAt = order.pixExpiresAt ? Date.parse(order.pixExpiresAt) : NaN;
@@ -719,6 +731,25 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                   <p className="text-[11px] text-red-600 dark:text-red-400 font-bold bg-red-50 dark:bg-red-950/20 border border-red-100 dark:border-red-900/40 rounded-xl p-2.5">{cpfError}</p>
                 )}
               </div>
+
+              {/* 5. Observação do pedido */}
+              <div className="bg-white dark:bg-gray-800 rounded-3xl p-4 border border-slate-100 dark:border-gray-700 shadow-xs space-y-3">
+                <h3 className="text-sm font-semibold text-gray-900 dark:text-white tracking-tight flex items-center gap-1.5">
+                  <span className="text-lg">📝</span>
+                  Observação do pedido <span className="text-[10px] font-bold text-gray-400 uppercase">(opcional)</span>
+                </h3>
+                <label htmlFor="checkout-note" className="sr-only">Observação do pedido</label>
+                <textarea
+                  id="checkout-note"
+                  value={orderNote}
+                  onChange={e => setOrderNote(e.target.value.slice(0, 500))}
+                  rows={3}
+                  maxLength={500}
+                  placeholder="Ex.: embrulhar para presente, entregar na portaria, retirar no fim da tarde..."
+                  className="w-full bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-3 text-sm font-medium text-gray-900 dark:text-white placeholder:text-gray-400 outline-none focus:border-[#1565C0] resize-y"
+                />
+                <p className="text-[10px] text-gray-500 dark:text-gray-400">A loja vê essa observação na comanda do pedido.</p>
+              </div>
             </div>
 
             {/* Financial math summary panel & Finalize order */}
@@ -784,6 +815,8 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                   <ShieldCheck className="w-5 h-5 text-[#FBC02D]" />
                   <span>{placingOrder
                     ? "Registrando pedido..."
+                    : !isLogged
+                      ? "Entrar para finalizar o pedido"
                     : (!isPickup && !selectedAddressValid
                       ? "Cadastrar endereço para finalizar"
                       : "Confirmar e Finalizar Pedido")}</span>

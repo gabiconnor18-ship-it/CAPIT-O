@@ -444,6 +444,8 @@ export interface PlaceOrderPayload {
   /** CPF na nota (opcional; servidor valida). */
   cpfOnInvoice?: boolean;
   cpf?: string;
+  /** Observação opcional do cliente (vai para a comanda). */
+  note?: string;
   /** Mesma chave em retry = mesmo pedido, sem duplicar. */
   idempotencyKey?: string;
 }

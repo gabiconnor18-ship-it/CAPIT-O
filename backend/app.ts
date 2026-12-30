@@ -1519,12 +1519,14 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
       customerPhone = cleanString(profile?.phone, 30) || "";
     } catch { /* comanda sai sem nome/telefone */ }
     const addrIn = isRecord(addressRaw) ? addressRaw : {};
+    const orderNote = cleanString(body.note ?? body.observacao, 500) || "";
     const address = {
       origin: "site" as const,
       cpfOnInvoice: cpfParsed.cpfOnInvoice,
       ...(cpfParsed.cpf ? { cpf: cpfParsed.cpf } : {}),
       ...(customerName ? { customerName } : {}),
       ...(customerPhone ? { customerPhone } : {}),
+      ...(orderNote ? { note: orderNote } : {}),
       street: cleanString(addrIn.street, 200),
       number:
         typeof addrIn.number === "string" || typeof addrIn.number === "number"
@@ -1537,12 +1539,17 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
       state: cleanString(addrIn.state, 30),
       zipCode: cleanString(addrIn.zipCode ?? addrIn.zip_code, 20),
     };
-    if (isPickup && !address.street) {
-      // Retirada na loja não exige endereço cadastrado.
+    if (isPickup) {
+      // Retirada na loja NÃO exige endereço: ignora qualquer endereço
+      // salvo incompleto que tenha vindo junto e normaliza o registro.
       address.street = "Retirada na Loja";
-      address.city = address.city || "";
-      address.state = address.state || "";
-      address.zipCode = address.zipCode || "";
+      address.number = "";
+      address.complement = undefined;
+      address.neighborhood = undefined;
+      address.nickname = undefined;
+      address.city = "";
+      address.state = "";
+      address.zipCode = "";
     } else if (
       !address.street || !address.number || !address.city ||
       !address.state || !address.zipCode

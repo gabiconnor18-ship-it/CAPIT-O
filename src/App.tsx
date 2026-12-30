@@ -197,6 +197,12 @@ function AppContent() {
                     <CustomerCart 
                       onBackToShopping={() => setCustomerScreen('home')}
                       onNavigateToProfile={() => setCustomerScreen('profile')}
+                      onRequireLogin={() => {
+                        setAuthMode('login');
+                        setAuthError("");
+                        setAuthInfo("Entre na sua conta para finalizar o pedido. Seu carrinho fica guardado.");
+                        setShowLoginModal(true);
+                      }}
                     />
                   )}
                   {customerScreen === 'profile' && (

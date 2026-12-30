@@ -126,7 +126,7 @@ interface AppContextType {
   toggleFavorite: (productId: string) => void;
   
   // Order Actions
-  placeOrder: (paymentMethod: string, deliveryOption: string, addressId: string, appliedCoupon: string | null, cpfNaNota?: { cpfOnInvoice: boolean; cpf?: string }) => Promise<Order>;
+  placeOrder: (paymentMethod: string, deliveryOption: string, addressId: string, appliedCoupon: string | null, cpfNaNota?: { cpfOnInvoice: boolean; cpf?: string }, note?: string) => Promise<Order>;
   refreshOrders: () => Promise<Order[]>;
   /** Busca o detalhe completo (comprovante/CPF) e mescla na lista. */
   loadOrderDetail: (orderId: string) => Promise<Order>;
@@ -491,7 +491,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     deliveryOption: string,
     addressId: string,
     appliedCoupon: string | null,
-    cpfNaNota?: { cpfOnInvoice: boolean; cpf?: string }
+    cpfNaNota?: { cpfOnInvoice: boolean; cpf?: string },
+    note?: string
   ): Promise<Order> => {
     const isPickup = deliveryOption === "Retirada na Loja" || deliveryOption === "Retirada";
     const selectedAddress =
@@ -510,7 +511,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })),
       paymentMethod,
       deliveryOption,
-      address: selectedAddress
+      address: selectedAddress && !isPickup
         ? {
             street: selectedAddress.street,
             number: selectedAddress.number,
@@ -542,13 +543,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             .join(','),
           paymentMethod,
           deliveryOption,
-          selectedAddress?.id || '',
+          isPickup ? '' : selectedAddress?.id || '',
+          (note || '').trim(),
           appliedCoupon || '',
           cpfNaNota?.cpfOnInvoice ? cpfNaNota.cpf || '' : '',
         ].join('|')
       ),
       cpfOnInvoice: cpfNaNota?.cpfOnInvoice === true,
       cpf: cpfNaNota?.cpfOnInvoice ? cpfNaNota.cpf : undefined,
+      note: (note || '').trim() || undefined,
     });
 
     setOrders(prev => [serverOrder, ...prev.filter(o => o.id !== serverOrder.id)]);

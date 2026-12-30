@@ -138,6 +138,33 @@ export const DEFAULT_SHIPPING_BANNER: ShippingBannerSettings = {
   text: null,
 };
 
+export type PrinterPaperSize = '58mm' | '80mm' | 'A4';
+
+/** Impressora de cupons, configurável no admin (Configurações da loja). */
+export type PrinterPrintMode = 'comanda' | 'cupom' | 'ambos';
+
+export interface PrinterSettings {
+  paperSize: PrinterPaperSize;
+  copies: number;
+  autoPrintManualOrder: boolean;
+  /** Automação: comanda sai sozinha (pedido manual e pedido novo da loja). */
+  autoPrintComandas: boolean;
+  /** O que sai na automação e no botão Imprimir. */
+  printMode: PrinterPrintMode;
+  showStoreName: boolean;
+  footerText: string;
+}
+
+export const DEFAULT_PRINTER_SETTINGS: PrinterSettings = {
+  paperSize: '80mm',
+  copies: 1,
+  autoPrintManualOrder: false,
+  autoPrintComandas: false,
+  printMode: 'ambos',
+  showStoreName: true,
+  footerText: 'Obrigado pela preferência!',
+};
+
 export interface Notification {
   id: string;
   title: string;

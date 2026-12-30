@@ -1,6 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import type { Session, User as AuthUser } from "@supabase/supabase-js";
-import type { Coupon, Product, Order, User, ShippingBannerSettings } from "./types";
+import type { Coupon, Product, Order, User, ShippingBannerSettings, PrinterSettings } from "./types";
+import { DEFAULT_PRINTER_SETTINGS } from "./types";
 import { DEFAULT_SHIPPING_BANNER } from "./types";
 import { STORE_WHATSAPP_NUMBER } from "./storeContact";
 
@@ -485,7 +486,27 @@ export interface StoreSettingsData {
   whatsappDisplay: string | null;
   /** true enquanto vale o número padrão do código (nada salvo no admin). */
   whatsappIsDefault: boolean;
+  /** Impressora de cupons (só vem na leitura do admin). */
+  printerSettings: PrinterSettings;
   available: boolean;
+}
+
+function normalizePrinterSettings(raw: any): PrinterSettings {
+  const paperSize = raw?.paperSize === '58mm' || raw?.paperSize === 'A4' ? raw.paperSize : '80mm';
+  const copies = Number(raw?.copies);
+  return {
+    paperSize,
+    copies: Number.isInteger(copies) && copies >= 1 && copies <= 3 ? copies : 1,
+    autoPrintManualOrder: raw?.autoPrintManualOrder === true,
+    autoPrintComandas: raw?.autoPrintComandas === undefined
+      ? raw?.autoPrintManualOrder === true
+      : raw?.autoPrintComandas === true,
+    printMode: raw?.printMode === 'comanda' || raw?.printMode === 'cupom' ? raw.printMode : 'ambos',
+    showStoreName: raw?.showStoreName !== false,
+    footerText: typeof raw?.footerText === 'string'
+      ? raw.footerText.slice(0, 120)
+      : DEFAULT_PRINTER_SETTINGS.footerText,
+  };
 }
 
 function normalizeStoreSettings(data: any): StoreSettingsData {
@@ -502,6 +523,7 @@ function normalizeStoreSettings(data: any): StoreSettingsData {
     whatsappDisplay:
       typeof data?.whatsappDisplay === "string" ? data.whatsappDisplay : null,
     whatsappIsDefault: data?.whatsappIsDefault !== false,
+    printerSettings: normalizePrinterSettings(data?.printerSettings),
     available: data?.available !== false,
   };
 }
@@ -528,6 +550,7 @@ export async function clientAdminUpdateStoreSettings(settings: {
     carrierText: string;
   };
   whatsappNumber?: string | null;
+  printerSettings?: PrinterSettings;
 }): Promise<StoreSettingsData> {
   const data = await safeFetchJson("/api/admin/store-settings", {
     method: "PUT",

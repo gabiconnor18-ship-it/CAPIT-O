@@ -705,6 +705,100 @@ function whatsappPayload(w: { number: string | null; isDefault: boolean }) {
   };
 }
 
+
+// ---------------------------------------------------------------------------
+// Impressora de cupons (store_settings.printer_settings) — só admin.
+// A impressora em si é escolhida na janela de impressão do navegador;
+// aqui ficam papel, cópias, automático, nome da loja e rodapé do cupom.
+// ---------------------------------------------------------------------------
+const PRINTER_SETTINGS_KEY = "printer_settings";
+const PRINTER_FOOTER_MAX = 120;
+
+interface PrinterSettings {
+  paperSize: "58mm" | "80mm" | "A4";
+  copies: number;
+  autoPrintManualOrder: boolean;
+  autoPrintComandas: boolean;
+  printMode: "comanda" | "cupom" | "ambos";
+  showStoreName: boolean;
+  footerText: string;
+}
+
+const DEFAULT_PRINTER_SETTINGS: PrinterSettings = {
+  paperSize: "80mm",
+  copies: 1,
+  autoPrintManualOrder: false,
+  autoPrintComandas: false,
+  printMode: "ambos",
+  showStoreName: true,
+  footerText: "Obrigado pela preferência!",
+};
+
+function parsePrinterSettings(
+  raw: unknown
+): { settings: PrinterSettings } | { error: string } {
+  if (!isRecord(raw)) return { error: "Configuração da impressora inválida." };
+  if (raw.paperSize !== "58mm" && raw.paperSize !== "80mm" && raw.paperSize !== "A4") {
+    return { error: "Tamanho do papel inválido: escolha 58mm, 80mm ou A4." };
+  }
+  const copies = Number(raw.copies);
+  if (!Number.isInteger(copies) || copies < 1 || copies > 3) {
+    return { error: "Número de cópias inválido: escolha de 1 a 3." };
+  }
+  if (typeof raw.autoPrintManualOrder !== "boolean" || typeof raw.showStoreName !== "boolean") {
+    return { error: "Informe sim ou não para impressão automática e nome da loja no cupom." };
+  }
+  const autoPrintComandas = raw.autoPrintComandas === undefined
+    ? raw.autoPrintManualOrder
+    : raw.autoPrintComandas;
+  if (typeof autoPrintComandas !== "boolean") {
+    return { error: "Informe sim ou não para imprimir comandas automaticamente." };
+  }
+  const printMode = raw.printMode === undefined ? "ambos" : raw.printMode;
+  if (printMode !== "comanda" && printMode !== "cupom" && printMode !== "ambos") {
+    return { error: "Escolha imprimir comanda, cupom ou os dois." };
+  }
+  const footerText = typeof raw.footerText === "string" ? cleanString(raw.footerText, PRINTER_FOOTER_MAX) : "";
+  if (/[<>\u0000-\u001f\u007f]/.test(footerText)) {
+    return { error: `Rodapé do cupom inválido (até ${PRINTER_FOOTER_MAX} caracteres, sem HTML).` };
+  }
+  return {
+    settings: {
+      paperSize: raw.paperSize,
+      copies,
+      autoPrintManualOrder: raw.autoPrintManualOrder,
+      autoPrintComandas,
+      printMode,
+      showStoreName: raw.showStoreName,
+      footerText,
+    },
+  };
+}
+
+async function readPrinterSettings(): Promise<{ settings: PrinterSettings; available: boolean }> {
+  if (!supabaseAdmin) return { settings: DEFAULT_PRINTER_SETTINGS, available: false };
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("store_settings")
+      .select("value")
+      .eq("key", PRINTER_SETTINGS_KEY)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return { settings: DEFAULT_PRINTER_SETTINGS, available: true };
+    const parsed = parsePrinterSettings(data.value);
+    if ("error" in parsed) {
+      console.error("store_settings.printer_settings inválido:", parsed.error);
+      return { settings: DEFAULT_PRINTER_SETTINGS, available: true };
+    }
+    return { settings: parsed.settings, available: true };
+  } catch (err) {
+    if (!isMissingStoreSettingsTable(err)) {
+      console.error("Erro ao ler store_settings.printer_settings:", err);
+    }
+    return { settings: DEFAULT_PRINTER_SETTINGS, available: false };
+  }
+}
+
 // Público: só o que é exibido (faixa desligada = text null; WhatsApp
 // removido = whatsappNumber null e o botão/link some da loja).
 app.get("/api/store-settings", rateLimit(60, "store-settings"), async (_req, res) => {
@@ -721,14 +815,16 @@ app.get("/api/store-settings", rateLimit(60, "store-settings"), async (_req, res
 
 // Admin: configuração completa para o painel de Configurações da loja.
 app.get("/api/admin/store-settings", ...adminOnly, rateLimit(60, "admin-store-settings"), async (_req, res) => {
-  const [{ settings, available }, whatsapp] = await Promise.all([
+  const [{ settings, available }, whatsapp, printer] = await Promise.all([
     readShippingBanner(),
     readWhatsappNumber(),
+    readPrinterSettings(),
   ]);
   return res.json({
     shippingBanner: shippingBannerPayload(settings),
     ...whatsappPayload(whatsapp),
-    available: available && whatsapp.available,
+    printerSettings: printer.settings,
+    available: available && whatsapp.available && printer.available,
   });
 });
 
@@ -736,7 +832,8 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
   const body = isRecord(req.body) ? req.body : {};
   const hasBanner = body.shippingBanner !== undefined || body.enabled !== undefined;
   const hasWhatsapp = body.whatsappNumber !== undefined;
-  if (!hasBanner && !hasWhatsapp) {
+  const hasPrinter = body.printerSettings !== undefined;
+  if (!hasBanner && !hasWhatsapp && !hasPrinter) {
     return res.status(400).json({ error: "Nada para salvar nas configurações da loja." });
   }
   const parsedBanner = hasBanner
@@ -750,6 +847,10 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
     : null;
   if (parsedWhatsapp && "error" in parsedWhatsapp) {
     return res.status(400).json({ error: parsedWhatsapp.error });
+  }
+  const parsedPrinter = hasPrinter ? parsePrinterSettings(body.printerSettings) : null;
+  if (parsedPrinter && "error" in parsedPrinter) {
+    return res.status(400).json({ error: parsedPrinter.error });
   }
   try {
     const now = new Date().toISOString();
@@ -770,17 +871,27 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
         updated_by: req.authUser!.id,
       });
     }
+    if (parsedPrinter && "settings" in parsedPrinter) {
+      rows.push({
+        key: PRINTER_SETTINGS_KEY,
+        value: parsedPrinter.settings,
+        updated_at: now,
+        updated_by: req.authUser!.id,
+      });
+    }
     const { error } = await supabaseAdmin!
       .from("store_settings")
       .upsert(rows, { onConflict: "key" });
     if (error) throw error;
-    const [{ settings }, whatsapp] = await Promise.all([
+    const [{ settings }, whatsapp, printer] = await Promise.all([
       readShippingBanner(),
       readWhatsappNumber(),
+      readPrinterSettings(),
     ]);
     return res.json({
       shippingBanner: shippingBannerPayload(settings),
       ...whatsappPayload(whatsapp),
+      printerSettings: printer.settings,
       available: true,
     });
   } catch (error) {

@@ -6,13 +6,14 @@ import {
   clientAdminChatReply, clientAdminChatMarkRead,
   clientAdminGetStoreSettings, clientAdminUpdateStoreSettings,
 } from '../supabase';
-import { Product, Order, CATEGORIES } from '../types';
+import { Product, Order, CATEGORIES, DEFAULT_PRINTER_SETTINGS } from '../types';
+import type { PrinterSettings } from '../types';
 import {
   Home, MonitorSmartphone, History, CircleDollarSign, FileBarChart, Wallet,
   Package, Boxes, CheckCircle2, Clock, FileText, Pencil, Plus, Trash2, X,
   Search, Download, ShieldCheck, LogOut, AlertTriangle, ArrowUpDown, Menu,
   DollarSign, ShoppingBag, Receipt, PackageCheck, RefreshCw, Eye, MapPin,
-  ChevronRight, Store, Bike, Minus, User, Phone, MessageCircle, Send, ArrowLeft, Settings, Truck,
+  ChevronRight, Store, Bike, Minus, User, Phone, MessageCircle, Send, ArrowLeft, Settings, Truck, Printer,
 } from 'lucide-react';
 
 /**
@@ -199,6 +200,112 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuSearch, setMenuSearch] = useState('');
   const [chatUnread, setChatUnread] = useState(0);
+  const [printerSettings, setPrinterSettings] = useState<PrinterSettings>(DEFAULT_PRINTER_SETTINGS);
+  const [printQueue, setPrintQueue] = useState<{ order: Order | null; settings: PrinterSettings }[]>([]);
+  const [printJob, setPrintJob] = useState<{ order: Order | null; settings: PrinterSettings } | null>(null);
+  const [newOrderAlert, setNewOrderAlert] = useState('');
+  const knownOrderIdsRef = useRef<Set<string> | null>(null);
+  const printerSettingsRef = useRef(printerSettings);
+  printerSettingsRef.current = printerSettings;
+
+  // Configuração da impressora (papel, cópias, automático) do admin.
+  useEffect(() => {
+    let cancelled = false;
+    clientAdminGetStoreSettings()
+      .then(data => { if (!cancelled) setPrinterSettings(data.printerSettings); })
+      .catch(() => { /* sem rede/tabela: vale o padrão 80mm, 1 cópia */ });
+    return () => { cancelled = true; };
+  }, []);
+
+  const printedIds = (): string[] => {
+    try { return JSON.parse(localStorage.getItem('capi_printed_order_ids') || '[]'); }
+    catch { return []; }
+  };
+  const markPrinted = (id: string) => {
+    try {
+      const ids = [...printedIds().filter(x => x !== id), id].slice(-200);
+      localStorage.setItem('capi_printed_order_ids', JSON.stringify(ids));
+    } catch { /* sem localStorage: vale a memória da sessão */ }
+  };
+
+  const enqueuePrint = (order: Order | null, settings: PrinterSettings = printerSettingsRef.current) =>
+    setPrintQueue(q => [...q, { order, settings }]);
+
+  /** Botão Imprimir (manual): imprime sempre, mesmo se já saiu automático. */
+  const printOrder = (order: Order | null, settings?: PrinterSettings) =>
+    enqueuePrint(order, settings ?? printerSettingsRef.current);
+
+  // Fila: um cupom/comanda por vez, na janela de impressão do navegador.
+  useEffect(() => {
+    if (printJob || printQueue.length === 0) return;
+    setPrintJob(printQueue[0]);
+    setPrintQueue(q => q.slice(1));
+  }, [printJob, printQueue]);
+
+  useEffect(() => {
+    if (!printJob) return;
+    let done = false;
+    const finish = () => { if (!done) { done = true; setPrintJob(null); } };
+    const timer = setTimeout(() => window.print(), 60);
+    window.addEventListener('afterprint', finish);
+    const fallback = setTimeout(finish, 120000);
+    return () => {
+      clearTimeout(timer); clearTimeout(fallback);
+      window.removeEventListener('afterprint', finish);
+    };
+  }, [printJob]);
+
+  const beepNewOrder = () => {
+    try {
+      const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      [880, 1174].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.frequency.value = freq;
+        gain.gain.value = 0.08;
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + i * 0.18);
+        osc.stop(ctx.currentTime + i * 0.18 + 0.16);
+      });
+    } catch { /* som é só um extra */ }
+  };
+
+  // Automação das comandas: com o admin aberto, procura pedido novo a
+  // cada 20s. Na primeira leitura só memoriza os pedidos existentes
+  // (nada de imprimir pedido antigo); depois, cada pedido novo que
+  // chegar — da loja ou manual — entra na fila uma única vez.
+  useEffect(() => {
+    if (!printerSettings.autoPrintComandas) { knownOrderIdsRef.current = null; return; }
+    let cancelled = false;
+    const check = async () => {
+      try {
+        const fresh = await refreshOrders();
+        if (cancelled || !Array.isArray(fresh)) return;
+        const ids = fresh.map(o => String(o.id));
+        if (knownOrderIdsRef.current === null) {
+          knownOrderIdsRef.current = new Set(ids);
+          return;
+        }
+        const already = new Set(printedIds());
+        const novos = fresh.filter(o =>
+          !knownOrderIdsRef.current!.has(String(o.id)) && !already.has(String(o.id)));
+        knownOrderIdsRef.current = new Set(ids);
+        if (novos.length > 0) {
+          beepNewOrder();
+          setNewOrderAlert(novos.length === 1
+            ? `Pedido novo ${orderNumber(novos[0])} — comanda na fila de impressão.`
+            : `${novos.length} pedidos novos — comandas na fila de impressão.`);
+          novos.forEach(o => { markPrinted(String(o.id)); enqueuePrint(o); });
+        }
+      } catch { /* rede: tenta de novo no próximo ciclo */ }
+    };
+    void check();
+    const timer = setInterval(() => void check(), 20000);
+    return () => { cancelled = true; clearInterval(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [printerSettings.autoPrintComandas]);
 
   // Badge de atendimento: mensagens de cliente ainda não lidas.
   useEffect(() => {
@@ -353,6 +460,15 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
         </header>
 
         <main className="px-3 sm:px-6 py-5 max-w-6xl w-full mx-auto space-y-4">
+          {newOrderAlert && (
+            <div className="bg-orange-500 text-white font-extrabold text-sm rounded-2xl px-4 py-3 flex items-center gap-2 shadow-md" role="alert">
+              <Printer className="w-5 h-5 shrink-0" />
+              <span className="flex-1">{newOrderAlert}</span>
+              <button type="button" onClick={() => setNewOrderAlert('')} className="cursor-pointer" aria-label="Fechar aviso">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
           {module !== 'home' && module !== 'pdv' && (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-xl font-black text-gray-900 tracking-tight">{titles[module]}</h2>
@@ -371,10 +487,12 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
               onGoCatalog={() => go('catalog')}
               addManualOrder={addManualOrder}
               confirmPixPayment={confirmPixPayment} updateOrderStatus={updateOrderStatus}
+              printerSettings={printerSettings}
+              onPrintOrder={(order) => { markPrinted(String(order.id)); printOrder(order); }}
             />
           )}
           {module === 'history' && (
-            <HistoryModule orders={orders} period={period} setPeriod={setPeriod} stats={stats} />
+            <HistoryModule orders={orders} period={period} setPeriod={setPeriod} stats={stats} onPrintOrder={printOrder} />
           )}
           {module === 'billing' && (
             <DashboardModule orders={periodOrders} stats={stats} />
@@ -404,10 +522,11 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
             <ChatModule onUnreadChange={setChatUnread} />
           )}
           {module === 'settings' && (
-            <SettingsModule />
+            <SettingsModule printerSettings={printerSettings} onPrinterSettingsChange={setPrinterSettings} onPrintTest={(settings) => printOrder(null, settings)} />
           )}
         </main>
       </div>
+      {printJob && <PrintCouponArea order={printJob.order} settings={printJob.settings} />}
     </div>
   );
 };
@@ -447,7 +566,7 @@ function HomeModule({ go, pendingCount, lowStockCount }: {
     },
     {
       id: 'settings', title: 'Configurações da loja',
-      desc: 'Faixa de frete do cabeçalho: ligar, desligar e editar os textos.',
+      desc: 'Faixa de frete, WhatsApp da loja e impressora de cupons.',
       icon: <Settings className="w-7 h-7 text-slate-600" />, border: 'border-l-slate-500',
     },
     {
@@ -490,7 +609,106 @@ function HomeModule({ go, pendingCount, lowStockCount }: {
 
 /* ---------------- PDV: quadro de pedidos ---------------- */
 
-function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPixPayment, updateOrderStatus, onGoCatalog }: {
+
+/* ---------------- Impressora: cupom do pedido ----------------
+   Área que só aparece na impressão (@media print em index.css isola
+   #print-coupon-area). A impressora é escolhida na janela do navegador;
+   aqui valem papel, cópias (cupom repetido), nome da loja e rodapé. */
+function PrintCouponArea({ order, settings }: { order: Order | null; settings: PrinterSettings }) {
+  const width = settings.paperSize === '58mm' ? '54mm' : settings.paperSize === '80mm' ? '76mm' : '180mm';
+  const fontSize = settings.paperSize === 'A4' ? 14 : settings.paperSize === '58mm' ? 11 : 12;
+  const copies = Math.min(3, Math.max(1, settings.copies || 1));
+  const testOrder: Order = {
+    id: 'TESTE', date: new Date().toLocaleString('pt-BR'),
+    items: [{ product: { id: 'teste', name: 'Produto de teste', price: 10, category: '', image: '', description: '', brand: '', stock: 1, rating: 0, code: 'TESTE', reviews: [], relatedProducts: [] } as Product, quantity: 2 }],
+    total: 20, status: 'Preparando', paymentMethod: 'Dinheiro',
+    deliveryOption: 'Retirada na Loja',
+    address: { street: '', number: '', city: '', state: '', zipCode: '', customerName: 'Cliente Teste' },
+    trackingCode: '', statusHistory: [],
+  };
+  const o = order ?? testOrder;
+  const items = o.items || [];
+  const subtotal = o.subtotal ?? items.reduce((a, i) => a + itemPrice(i) * i.quantity, 0);
+  const line = '--------------------------------';
+  const row = (left: string, right: string, bold = false) => (
+    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontWeight: bold ? 700 : 400 }}>
+      <span>{left}</span><span style={{ whiteSpace: 'nowrap' }}>{right}</span>
+    </div>
+  );
+  const coupon = (copy: number) => (
+    <div key={copy} className="print-coupon" style={{ width, fontSize, fontFamily: "'Courier New', monospace", color: '#000', lineHeight: 1.45, padding: '2mm' }}>
+      {settings.showStoreName && (
+        <div style={{ textAlign: 'center', fontWeight: 800, fontSize: fontSize + 3 }}>
+          CAPITÃO EMBALAGENS
+          <div style={{ fontWeight: 400, fontSize: fontSize - 1 }}>Artigos de Papelaria e Embalagens Premium</div>
+        </div>
+      )}
+      <div style={{ textAlign: 'center' }}>{line}</div>
+      <div style={{ textAlign: 'center', fontWeight: 800 }}>
+        {order ? `PEDIDO ${orderNumber(o)}` : 'CUPOM DE TESTE'}
+      </div>
+      <div>Data: {o.date}</div>
+      <div>Tipo: {channelLabel(o)}</div>
+      {customerName(o) && <div>Cliente: {customerName(o)}</div>}
+      {customerPhone(o) && <div>Telefone: {customerPhone(o)}</div>}
+      {orderAddress(o) && <div>Endereço: {orderAddress(o)}{o.address?.complement ? ` - ${o.address.complement}` : ''}{o.address?.zipCode ? ` - CEP ${o.address.zipCode}` : ''}</div>}
+      <div style={{ textAlign: 'center' }}>{line}</div>
+      {items.map((item, i) => (
+        <div key={i}>
+          <div>{item.quantity}x {item.product.name}</div>
+          {row(`  ${fmtBRL(itemPrice(item))} un.`, fmtBRL(itemPrice(item) * item.quantity))}
+        </div>
+      ))}
+      <div style={{ textAlign: 'center' }}>{line}</div>
+      {row('Subtotal', fmtBRL(subtotal))}
+      {!!o.shippingCost && row('Frete', fmtBRL(o.shippingCost))}
+      {!!o.couponDiscount && row(`Cupom ${o.couponCode || ''}`, `- ${fmtBRL(o.couponDiscount)}`)}
+      {row('TOTAL', fmtBRL(o.total), true)}
+      <div>Pagamento: {o.paymentMethod || 'Não informado'}{o.paymentStatus === 'paid' || o.pixConfirmed ? ' (pago)' : ''}</div>
+      {o.address?.note && <div>Obs.: {o.address.note}</div>}
+      <div style={{ textAlign: 'center' }}>{line}</div>
+      {settings.footerText && <div style={{ textAlign: 'center' }}>{settings.footerText}</div>}
+      {copies > 1 && <div style={{ textAlign: 'center' }}>Via {copy + 1} de {copies}</div>}
+    </div>
+  );
+  const comanda = (copy: number) => (
+    <div key={`comanda-${copy}`} className="print-coupon" style={{ width, fontSize: fontSize + 1, fontFamily: "'Courier New', monospace", color: '#000', lineHeight: 1.5, padding: '2mm' }}>
+      <div style={{ textAlign: 'center', fontWeight: 800, fontSize: fontSize + 10 }}>
+        {order ? orderNumber(o) : 'TESTE'}
+      </div>
+      <div style={{ textAlign: 'center', fontWeight: 800, fontSize: fontSize + 3 }}>
+        COMANDA — {/retirada|balc/i.test(o.deliveryOption || '') ? 'BALCÃO' : 'DELIVERY'}
+      </div>
+      <div>{o.date}</div>
+      {customerName(o) && <div>Cliente: <strong>{customerName(o)}</strong></div>}
+      {customerPhone(o) && <div>Telefone: {customerPhone(o)}</div>}
+      {orderAddress(o) && <div>Endereço: {orderAddress(o)}{o.address?.complement ? ` - ${o.address.complement}` : ''}</div>}
+      <div style={{ textAlign: 'center' }}>{line}</div>
+      {items.map((item, i) => (
+        <div key={i} style={{ fontWeight: 800, fontSize: fontSize + 3 }}>
+          {item.quantity}x {item.product.name}
+        </div>
+      ))}
+      <div style={{ textAlign: 'center' }}>{line}</div>
+      {o.address?.note && <div style={{ fontWeight: 800 }}>OBS.: {o.address.note}</div>}
+      <div>Pagamento: {o.paymentMethod || 'Não informado'}{o.paymentStatus === 'paid' || o.pixConfirmed ? ' (pago)' : ''} — Total {fmtBRL(o.total)}</div>
+      {copies > 1 && <div style={{ textAlign: 'center' }}>Via {copy + 1} de {copies}</div>}
+    </div>
+  );
+  const mode = settings.printMode || 'ambos';
+  return (
+    <div id="print-coupon-area" aria-hidden="true">
+      {Array.from({ length: copies }, (_, i) => (
+        <React.Fragment key={i}>
+          {mode !== 'cupom' && comanda(i)}
+          {mode !== 'comanda' && coupon(i)}
+        </React.Fragment>
+      ))}
+    </div>
+  );
+}
+
+function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPixPayment, updateOrderStatus, onGoCatalog, printerSettings, onPrintOrder }: {
   orders: Order[];
   products: Product[];
   onGoCatalog: () => void;
@@ -498,6 +716,8 @@ function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPix
   addManualOrder: (payload: ManualOrderPayload) => Promise<Order>;
   confirmPixPayment: (id: string) => void;
   updateOrderStatus: (id: string, status: Order['status']) => void;
+  printerSettings: PrinterSettings;
+  onPrintOrder: (order: Order) => void;
 }) {
   const [pdvTab, setPdvTab] = useState<PdvTab>('preparando');
   const [search, setSearch] = useState('');
@@ -530,6 +750,7 @@ function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPix
     setPdvTab('preparando');
     setOpenId(order.id);
     setSuccess(`Pedido ${orderNumber(order)} cadastrado e já está em Preparando.`);
+    if (printerSettings.autoPrintComandas || printerSettings.autoPrintManualOrder) onPrintOrder(order);
   };
 
   return (
@@ -648,6 +869,7 @@ function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPix
                 onToggle={() => setOpenId(openId === order.id ? null : order.id)}
                 confirmPixPayment={confirmPixPayment}
                 updateOrderStatus={updateOrderStatus}
+                onPrintOrder={onPrintOrder}
               />
             ))}
           </div>
@@ -1023,7 +1245,8 @@ const OrderCard: React.FC<{
   onToggle: () => void;
   confirmPixPayment: (id: string) => void;
   updateOrderStatus: (id: string, status: Order['status']) => void;
-}> = ({ order, open, onToggle, confirmPixPayment, updateOrderStatus }) => {
+  onPrintOrder: (order: Order) => void;
+}> = ({ order, open, onToggle, confirmPixPayment, updateOrderStatus, onPrintOrder }) => {
   const next = NEXT_STATUS[order.status];
   const isPixPending = order.paymentMethod === 'PIX' && !order.pixConfirmed;
   const itemsCount = (order.items || []).reduce((a, i) => a + i.quantity, 0);
@@ -1080,6 +1303,14 @@ const OrderCard: React.FC<{
           className="flex-1 bg-gray-100 hover:bg-gray-200 text-gray-700 font-extrabold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer"
         >
           <Eye className="w-4 h-4" /> {open ? 'Fechar' : 'Ver pedido'}
+        </button>
+        <button
+          type="button"
+          onClick={() => onPrintOrder(order)}
+          className="bg-[#0B3D91] hover:bg-[#0B3D91]/90 text-white font-extrabold py-2.5 px-3 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+          aria-label={`Imprimir cupom do pedido ${orderNumber(order)}`}
+        >
+          <Printer className="w-4 h-4" /> Imprimir
         </button>
         {next && (
           <button
@@ -1165,8 +1396,9 @@ const OrderCard: React.FC<{
 
 /* ---------------- Histórico de Pedidos (abas Pedidos | Faturamento) ---------------- */
 
-function HistoryModule({ orders, period, setPeriod, stats }: {
+function HistoryModule({ orders, period, setPeriod, stats, onPrintOrder }: {
   orders: Order[]; period: PeriodId; setPeriod: (p: PeriodId) => void;
+  onPrintOrder: (order: Order) => void;
   stats: { revenue: number; orders: number; ticket: number; items: number };
 }) {
   const [tab, setTab] = useState<'pedidos' | 'faturamento'>('pedidos');
@@ -1258,7 +1490,17 @@ function HistoryModule({ orders, period, setPeriod, stats }: {
                       </p>
                     )}
                   </div>
-                  <p className="text-base font-black text-[#0B3D91] shrink-0">{fmtBRL(o.total)}</p>
+                  <div className="shrink-0 flex flex-col items-end gap-2">
+                    <p className="text-base font-black text-[#0B3D91]">{fmtBRL(o.total)}</p>
+                    <button
+                      type="button"
+                      onClick={() => onPrintOrder(o)}
+                      className="bg-[#0B3D91] hover:bg-[#0B3D91]/90 text-white font-extrabold py-2 px-3 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
+                      aria-label={`Imprimir cupom do pedido ${orderNumber(o)}`}
+                    >
+                      <Printer className="w-4 h-4" /> Imprimir
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -2076,7 +2318,11 @@ function ReportsModule({ orders, soldRows, period }: {
 
 /* ---------------- Configurações da loja: faixa de frete ---------------- */
 
-function SettingsModule() {
+function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest }: {
+  printerSettings: PrinterSettings;
+  onPrinterSettingsChange: (settings: PrinterSettings) => void;
+  onPrintTest: (settings: PrinterSettings) => void;
+}) {
   const { refreshStoreSettings } = useApp();
   const [loading, setLoading] = useState(true);
   const [available, setAvailable] = useState(true);
@@ -2095,6 +2341,10 @@ function SettingsModule() {
   const [savingWhatsapp, setSavingWhatsapp] = useState(false);
   const [whatsappError, setWhatsappError] = useState('');
   const [whatsappSuccess, setWhatsappSuccess] = useState('');
+  const [printer, setPrinter] = useState<PrinterSettings>(printerSettings);
+  const [savingPrinter, setSavingPrinter] = useState(false);
+  const [printerError, setPrinterError] = useState('');
+  const [printerSuccess, setPrinterSuccess] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -2111,6 +2361,8 @@ function SettingsModule() {
         setWhatsappDisplay(data.whatsappDisplay);
         setWhatsappIsDefault(data.whatsappIsDefault);
         setWhatsappInput(data.whatsappDisplay || '');
+        setPrinter(data.printerSettings);
+        onPrinterSettingsChange(data.printerSettings);
       })
       .catch(err => { if (!cancelled) setError(err?.message || 'Não foi possível carregar as configurações.'); })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -2167,6 +2419,24 @@ function SettingsModule() {
       setWhatsappError(err?.message || 'Não foi possível salvar o WhatsApp. Tente novamente.');
     } finally {
       setSavingWhatsapp(false);
+    }
+  };
+
+  const savePrinter = async () => {
+    setPrinterError(''); setPrinterSuccess('');
+    setSavingPrinter(true);
+    try {
+      const data = await clientAdminUpdateStoreSettings({
+        printerSettings: { ...printer, footerText: printer.footerText.trim() },
+      });
+      setAvailable(data.available);
+      setPrinter(data.printerSettings);
+      onPrinterSettingsChange(data.printerSettings);
+      setPrinterSuccess('Impressora configurada: papel, cópias e automático já valem para os próximos cupons.');
+    } catch (err: any) {
+      setPrinterError(err?.message || 'Não foi possível salvar a impressora. Tente novamente.');
+    } finally {
+      setSavingPrinter(false);
     }
   };
 
@@ -2315,6 +2585,149 @@ function SettingsModule() {
             </button>
           )}
         </div>
+      </div>
+
+      <div className={cardClass}>
+        <h3 className="text-sm font-extrabold text-gray-900 flex items-center gap-2">
+          <Printer className="w-4 h-4 text-[#0B3D91]" /> Impressora
+        </h3>
+        <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+          Aqui você configura o <strong>papel, as cópias e a impressão automática</strong> dos cupons.
+          A impressora em si é escolhida na <strong>janela de impressão do navegador/computador</strong>,
+          quando você clica em Imprimir — o navegador não deixa imprimir direto sem abrir essa janela.
+          Dica: deixe sua impressora de cupom como <strong>padrão no computador</strong> para ela já vir selecionada.
+        </p>
+        <p className="text-xs text-gray-500 mt-2 leading-relaxed">
+          A <strong>automação funciona com este admin aberto</strong> no computador da impressora:
+          pedido novo da loja ou cadastrado no PDV entra na fila e abre a impressão, com som de aviso.
+          O navegador pode pedir confirmação na janela de impressão. Para imprimir <strong>100% sozinho,
+          sem janela</strong>, abra o Chrome com <strong>--kiosk-printing</strong> (modo quiosque) nesse computador.
+        </p>
+
+        {!available && (
+          <div className="mt-4 flex gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <p>
+              Configurações ainda não ativadas no banco. Execute o arquivo
+              <strong> STORE_SETTINGS.sql</strong> no SQL Editor do Supabase para salvar —
+              até lá, vale o padrão (80mm, 1 cópia, automático desligado) e o Imprimir teste funciona.
+            </p>
+          </div>
+        )}
+
+        <div className="grid gap-3 sm:grid-cols-2 mt-4">
+          <label className="block">
+            <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Tamanho do papel</span>
+            <select
+              value={printer.paperSize}
+              onChange={e => setPrinter({ ...printer, paperSize: e.target.value as PrinterSettings['paperSize'] })}
+              className={`${inputClass} mt-1`}
+            >
+              <option value="58mm">Bobina 58mm (estreita)</option>
+              <option value="80mm">Bobina 80mm (padrão)</option>
+              <option value="A4">Folha A4</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Número de cópias</span>
+            <select
+              value={printer.copies}
+              onChange={e => setPrinter({ ...printer, copies: Number(e.target.value) })}
+              className={`${inputClass} mt-1`}
+            >
+              <option value={1}>1 cópia</option>
+              <option value={2}>2 cópias</option>
+              <option value={3}>3 cópias</option>
+            </select>
+            <span className="text-[11px] text-gray-400">As cópias saem juntas, na mesma janela de impressão.</span>
+          </label>
+        </div>
+
+        <label className="block mt-3 max-w-sm">
+          <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">O que imprimir</span>
+          <select
+            value={printer.printMode}
+            onChange={e => setPrinter({ ...printer, printMode: e.target.value as PrinterSettings['printMode'] })}
+            className={`${inputClass} mt-1`}
+          >
+            <option value="ambos">Comanda + cupom do cliente</option>
+            <option value="comanda">Só a comanda (cozinha/preparo)</option>
+            <option value="cupom">Só o cupom do cliente</option>
+          </select>
+          <span className="text-[11px] text-gray-400">Comanda: número grande e itens em destaque. Cupom: valores e total.</span>
+        </label>
+
+        <div className="grid gap-3 sm:grid-cols-2 mt-3">
+          <label className="flex items-center justify-between gap-4 rounded-xl border border-gray-200 p-4 cursor-pointer">
+            <span>
+              <span className="block text-sm font-extrabold text-gray-900">Imprimir comandas automaticamente</span>
+              <span className="block text-xs text-gray-500 mt-0.5">
+                {printer.autoPrintComandas
+                  ? 'Ligado: pedido manual e pedido novo da loja saem sozinhos, com som de aviso.'
+                  : 'Desligado: imprime só pelo botão Imprimir.'}
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              checked={printer.autoPrintComandas}
+              onChange={e => setPrinter({ ...printer, autoPrintComandas: e.target.checked, autoPrintManualOrder: e.target.checked })}
+              className="h-6 w-6 shrink-0 accent-orange-500 cursor-pointer"
+              aria-label="Imprimir comandas automaticamente"
+            />
+          </label>
+          <label className="flex items-center justify-between gap-4 rounded-xl border border-gray-200 p-4 cursor-pointer">
+            <span>
+              <span className="block text-sm font-extrabold text-gray-900">Nome da loja no cupom</span>
+              <span className="block text-xs text-gray-500 mt-0.5">
+                {printer.showStoreName ? 'Ligado: Capitão Embalagens no topo.' : 'Desligado: cupom sem cabeçalho.'}
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              checked={printer.showStoreName}
+              onChange={e => setPrinter({ ...printer, showStoreName: e.target.checked })}
+              className="h-6 w-6 shrink-0 accent-orange-500 cursor-pointer"
+              aria-label="Mostrar nome da loja no cupom"
+            />
+          </label>
+        </div>
+
+        <label className="block mt-3">
+          <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Rodapé do cupom</span>
+          <input
+            value={printer.footerText}
+            onChange={e => setPrinter({ ...printer, footerText: e.target.value })}
+            placeholder="Obrigado pela preferência!"
+            maxLength={120}
+            className={`${inputClass} mt-1`}
+          />
+          <span className="text-[11px] text-gray-400">Texto curto no fim do cupom. Deixar vazio tira o rodapé.</span>
+        </label>
+
+        {printerError && <p className="mt-4 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-bold text-red-700">{printerError}</p>}
+        {printerSuccess && <p className="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-bold text-emerald-700">{printerSuccess}</p>}
+
+        <div className="mt-5 flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={savePrinter}
+            disabled={savingPrinter || !available}
+            className="bg-[#0B3D91] hover:bg-[#0B3D91]/90 disabled:opacity-40 text-white font-extrabold px-6 py-3 rounded-xl text-sm cursor-pointer transition-colors"
+          >
+            {savingPrinter ? 'Salvando…' : 'Salvar impressora'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onPrintTest({ ...printer, footerText: printer.footerText.trim() })}
+            className="bg-white hover:bg-gray-50 text-[#0B3D91] border border-[#0B3D91]/40 font-extrabold px-6 py-3 rounded-xl text-sm flex items-center gap-2 cursor-pointer transition-colors"
+          >
+            <Printer className="w-4 h-4" /> Imprimir teste
+          </button>
+        </div>
+        <p className="text-[11px] text-gray-400 mt-3">
+          Nos pedidos, o botão <strong>Imprimir</strong> fica no PDV e no Histórico.
+          Salve antes para a configuração valer nos próximos cupons; o teste usa o que está na tela.
+        </p>
       </div>
     </div>
   );

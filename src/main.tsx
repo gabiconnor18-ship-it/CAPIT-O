@@ -1,5 +1,6 @@
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
+import {Analytics} from '@vercel/analytics/react';
 import App from './App.tsx';
 import {ErrorBoundary} from './components/ErrorBoundary.tsx';
 import './index.css';
@@ -15,6 +16,8 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary area="loja">
       <App />
+      {/* Vercel Web Analytics (grátis): só na loja do cliente, nunca no /admin. */}
+      <Analytics />
     </ErrorBoundary>
   </StrictMode>,
 );

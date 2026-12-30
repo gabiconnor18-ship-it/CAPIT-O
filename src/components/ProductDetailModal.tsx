@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Product } from '../types';
 import { motion } from 'motion/react';
-import { Star, Heart, ShoppingCart, Share2, ShieldCheck, Truck, Plus, Minus, X, MessageSquare, Award } from 'lucide-react';
+import { Star, Heart, ShoppingCart, Share2, ShieldCheck, Truck, Plus, Minus, X, MessageSquare, Award, User } from 'lucide-react';
 
 interface ProductDetailModalProps {
   product: Product;
@@ -321,7 +321,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 <p className="text-[9px] text-red-600 dark:text-red-400 font-bold">{submitError}</p>
               )}
               {submitSuccess && (
-                <p className="text-[9px] text-emerald-600 dark:text-emerald-400 font-bold">✓ Avaliação enviada! Obrigado pelo apoio.</p>
+                <p className="text-[9px] text-emerald-600 dark:text-emerald-400 font-bold"> Avaliação enviada! Obrigado pelo apoio.</p>
               )}
             </form>
 
@@ -334,7 +334,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   <div key={rev.id} className="p-3 bg-white dark:bg-gray-850 rounded-xl border border-slate-100 dark:border-gray-800 shadow-2xs space-y-1">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold text-gray-800 dark:text-white flex items-center gap-1">
-                        <span className="text-xs">👤</span> {rev.userName}
+                        <User className="w-3.5 h-3.5 inline -mt-0.5" aria-hidden="true" /> {rev.userName}
                       </span>
                       <span className="text-[9px] font-mono text-gray-400">{rev.date}</span>
                     </div>

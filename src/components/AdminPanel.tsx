@@ -21,7 +21,7 @@ import {
   Package, Boxes, CheckCircle2, Clock, FileText, Pencil, Plus, Trash2, X,
   Search, Download, ShieldCheck, LogOut, AlertTriangle, ArrowUpDown, Menu,
   DollarSign, ShoppingBag, Receipt, PackageCheck, RefreshCw, Eye, MapPin,
-  ChevronRight, Store, Bike, Minus, User, Phone, MessageCircle, Send, ArrowLeft, Settings, Truck, Printer, Users,
+  ChevronRight, Store, Bike, Minus, User, Phone, MessageCircle, Send, ArrowLeft, Settings, Truck, Printer, Users, Globe, Zap,
 } from 'lucide-react';
 
 /**
@@ -77,7 +77,7 @@ const isSale = (o: Order) => o.status !== 'Cancelado';
 const NEXT_STATUS: Partial<Record<Order['status'], { status: Order['status']; label: string }>> = {
   Pendente: { status: 'Preparando', label: '▶ Preparando' },
   Preparando: { status: 'Enviado', label: 'Saiu para entregar' },
-  Enviado: { status: 'Entregue', label: '✓ Entregue' },
+  Enviado: { status: 'Entregue', label: ' Entregue' },
 };
 
 /**
@@ -190,7 +190,7 @@ function PeriodFilter({ period, setPeriod }: { period: PeriodId; setPeriod: (p: 
 function EmptySales({ text = 'Nenhuma venda ainda neste período.' }: { text?: string }) {
   return (
     <div className="text-center py-10">
-      <span className="text-3xl">🧾</span>
+      <Receipt className="w-10 h-10 mx-auto text-gray-300" aria-hidden="true" />
       <p className="text-sm text-gray-500 mt-2 font-medium">{text}</p>
       <p className="text-[11px] text-gray-400">Assim que entrarem pedidos na loja, os números aparecem aqui automaticamente.</p>
     </div>
@@ -209,13 +209,14 @@ const isPickup = (o: Order) => /retirada|balc/i.test(o.deliveryOption || '');
 const channelLabel = (o: Order) => o.deliveryOption || 'Loja online';
 const deliveryIcon = (o: Order) => {
   const label = (o.deliveryOption || '').toLowerCase();
-  if (label.includes('mercado livre')) return '🟡';
-  if (label.includes('shopee')) return '🟠';
-  if (label.includes('expresso')) return '⚡';
-  if (label.includes('transportadora')) return '🚚';
-  if (label.includes('entrega local') || label === 'entrega') return '🛵';
-  if (label.includes('balc')) return '🏪';
-  return '📦';
+  const cls = "w-3 h-3 inline -mt-0.5";
+  if (label.includes('mercado livre')) return <span className="inline-block w-2.5 h-2.5 rounded-full bg-yellow-300 align-middle" aria-hidden="true" />;
+  if (label.includes('shopee')) return <span className="inline-block w-2.5 h-2.5 rounded-full bg-orange-400 align-middle" aria-hidden="true" />;
+  if (label.includes('expresso')) return <Zap className={cls} aria-hidden="true" />;
+  if (label.includes('transportadora')) return <Truck className={cls} aria-hidden="true" />;
+  if (label.includes('entrega local') || label === 'entrega') return <Bike className={cls} aria-hidden="true" />;
+  if (label.includes('balc')) return <Store className={cls} aria-hidden="true" />;
+  return <Package className={cls} aria-hidden="true" />;
 };
 const DeliveryBadge: React.FC<{ order: Order }> = ({ order }) => (
   <span className="bg-[#0B3D91] text-white text-[9px] font-black px-1.5 py-0.5 rounded uppercase">
@@ -242,7 +243,7 @@ const OriginBadge: React.FC<{ order: Order }> = ({ order }) => {
   const origin = orderOrigin(order);
   return (
     <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${origin === 'site' ? 'bg-sky-100 text-sky-800' : origin === 'loja' ? 'bg-orange-100 text-orange-800' : 'bg-gray-100 text-gray-500'}`}>
-      {origin === 'site' ? '🌐 Site' : origin === 'loja' ? '🏪 Direto da loja' : 'Origem ?'}
+      {origin === 'site' ? <><Globe className="w-3 h-3 inline -mt-0.5" aria-hidden="true" /> Site</> : origin === 'loja' ? <><Store className="w-3 h-3 inline -mt-0.5" aria-hidden="true" /> Direto da loja</> : 'Origem ?'}
     </span>
   );
 };
@@ -375,7 +376,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; userName?: string; staff
         }
         const already = new Set(printedIds());
         const novos = fresh.filter(o =>
-          !knownOrderIdsRef.current!.has(String(o.id)) && !already.has(String(o.id)));
+         !knownOrderIdsRef.current!.has(String(o.id)) && !already.has(String(o.id)));
         knownOrderIdsRef.current = new Set(ids);
         if (novos.length > 0) {
           beepNewOrder();
@@ -745,7 +746,7 @@ function PrintCouponArea({ order, settings }: { order: Order | null; settings: P
   const subtotal = o.subtotal ?? items.reduce((a, i) => a + itemPrice(i) * i.quantity, 0);
   const origin = orderOrigin(o);
   const paid = o.paymentStatus === 'paid' || o.pixConfirmed;
-  const paymentLabel = `${o.paymentMethod === 'OnDelivery' ? 'Pagar na entrega/retirada' : o.paymentMethod || 'Não informado'}${paid ? ' — PAGO ✓' : ' — A PAGAR'}`;
+  const paymentLabel = `${o.paymentMethod === 'OnDelivery' ? 'Pagar na entrega/retirada' : o.paymentMethod || 'Não informado'}${paid ? ' — PAGO ' : ' — A PAGAR'}`;
   const fullAddress = orderAddress(o)
     ? `${orderAddress(o)}${o.address?.complement ? ` - ${o.address.complement}` : ''}${o.address?.zipCode ? ` - CEP ${o.address.zipCode}` : ''}`
     : '';
@@ -762,12 +763,12 @@ function PrintCouponArea({ order, settings }: { order: Order | null; settings: P
   );
   const originBanner = () => (
     <div style={{ textAlign: 'center', fontWeight: 900, fontSize: fontSize + 3, border: '2px solid #000', padding: '1.5mm 1mm', margin: '2mm 0' }}>
-      {origin === 'site' ? '🌐 PEDIDO PELO SITE' : origin === 'loja' ? '🏪 PEDIDO DIRETO DA LOJA' : 'ORIGEM NÃO REGISTRADA'}
+      {origin === 'site' ? ' PEDIDO PELO SITE' : origin === 'loja' ? ' PEDIDO DIRETO DA LOJA' : 'ORIGEM NÃO REGISTRADA'}
     </div>
   );
   const cpfBanner = () => (
     <div style={{ textAlign: 'center', fontWeight: 900, fontSize: fontSize + 2, border: o.address?.cpfOnInvoice && o.address?.cpf ? '2px solid #000' : '1px dashed #000', padding: '1.5mm 1mm', margin: '2mm 0' }}>
-      🧾 {cpfLine(o)}
+       {cpfLine(o)}
     </div>
   );
   const customerBlock = () => (
@@ -778,7 +779,7 @@ function PrintCouponArea({ order, settings }: { order: Order | null; settings: P
       <div>Entrega: <strong>{deliveryIcon(o)} {(o.deliveryOption || 'DELIVERY').toUpperCase()}</strong>{o.shippingCost ? ` — frete ${fmtBRL(o.shippingCost)}` : ''}</div>
       {o.address?.courier && !isPickup(o) && (
         <div style={{ fontWeight: 900, border: '2px solid #000', padding: '1.5mm', margin: '2mm 0' }}>
-          🛵 MOTOBOY: {o.address.courier.name}
+           MOTOBOY: {o.address.courier.name}
           {o.address.courier.phone ? ` — ${o.address.courier.phone}` : ''}
           {o.address.courier.plate ? ` — Placa ${o.address.courier.plate}` : ''}
           {` (${COURIER_VEHICLE_LABEL[o.address.courier.vehicleType] || 'Moto'})`}
@@ -786,7 +787,7 @@ function PrintCouponArea({ order, settings }: { order: Order | null; settings: P
       )}
       {o.status === 'Cancelado' && (
         <div style={{ fontWeight: 900, border: '2px solid #000', padding: '1.5mm', margin: '2mm 0', textAlign: 'center' }}>
-          ❌ PEDIDO CANCELADO{o.address?.cancelReason ? ` — ${o.address.cancelReason}` : ''}
+           PEDIDO CANCELADO{o.address?.cancelReason ? ` — ${o.address.cancelReason}` : ''}
         </div>
       )}
     </>
@@ -862,7 +863,7 @@ function PrintCouponArea({ order, settings }: { order: Order | null; settings: P
       {divider()}
       {o.address?.note && (
         <div style={{ fontWeight: 900, fontSize: fontSize + 2, border: '2px solid #000', padding: '1.5mm', margin: '2mm 0' }}>
-          ⚠️ OBS.: {o.address.note}
+           OBS.: {o.address.note}
         </div>
       )}
       <div>Pagamento: <strong>{paymentLabel}</strong></div>
@@ -930,7 +931,7 @@ function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPix
     setPdvTab('preparando');
     setOpenId(order.status === 'Entregue' ? null : order.id);
     setSuccess(order.status === 'Entregue'
-      ? `Pedido ${orderNumber(order)} de balcão finalizado: pago e entregue. ✔`
+      ? `Pedido ${orderNumber(order)} de balcão finalizado: pago e entregue. `
       : `Pedido ${orderNumber(order)} cadastrado e já está em Preparando.`);
     if (printerSettings.autoPrintComandas || printerSettings.autoPrintManualOrder) onPrintOrder(order);
   };
@@ -1467,7 +1468,7 @@ function NewOrderForm({ initialChannel, deliveryOptions, products, addManualOrde
             <div className="grid grid-cols-2 gap-2 mt-3">
               <button type="button" onClick={() => setPaid(true)}
                 className={`py-2.5 rounded-xl text-xs font-extrabold cursor-pointer ${paid ? 'bg-emerald-600 text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
-                ✓ Já pagou
+                 Já pagou
               </button>
               <button type="button" onClick={() => setPaid(false)}
                 className={`py-2.5 rounded-xl text-xs font-extrabold cursor-pointer ${!paid ? 'bg-amber-500 text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
@@ -1479,7 +1480,7 @@ function NewOrderForm({ initialChannel, deliveryOptions, products, addManualOrde
               <div className="grid grid-cols-2 gap-2">
                 <button type="button" onClick={() => setCpfOnInvoice(true)}
                   className={`py-2.5 rounded-xl text-xs font-extrabold cursor-pointer ${cpfOnInvoice ? 'bg-[#0B3D91] text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
-                  🧾 Sim, colocar CPF
+                   Sim, colocar CPF
                 </button>
                 <button type="button" onClick={() => setCpfOnInvoice(false)}
                   className={`py-2.5 rounded-xl text-xs font-extrabold cursor-pointer ${!cpfOnInvoice ? 'bg-[#0B3D91] text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
@@ -1544,7 +1545,7 @@ function CancelOrderBox({ order, staffRole, cancelOrder }: {
   if (order.status === 'Cancelado') {
     return (
       <p className="bg-red-50 border border-red-200 text-red-700 font-bold rounded-xl px-3 py-2.5">
-        ❌ Pedido cancelado{order.address?.cancelledByName ? ` por ${order.address.cancelledByName}` : ''}
+         Pedido cancelado{order.address?.cancelledByName ? ` por ${order.address.cancelledByName}` : ''}
         {order.address?.cancelReason ? <> — motivo: <strong>{order.address.cancelReason}</strong></> : null}
         . Estoque, cashback e cupom foram estornados.
       </p>
@@ -1677,7 +1678,7 @@ function CourierAssign({ order }: { order: Order }) {
       )}
       {deliveredBy && (
         <p className="text-emerald-700 font-bold">
-          ✓ Entregue por {deliveredBy.name}{deliveredBy.plate ? ` (placa ${deliveredBy.plate})` : ''}
+           Entregue por {deliveredBy.name}{deliveredBy.plate ? ` (placa ${deliveredBy.plate})` : ''}
         </p>
       )}
       {order.status !== 'Cancelado' && order.status !== 'Entregue' && (
@@ -1756,7 +1757,7 @@ const OrderCard: React.FC<{
             <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${statusBadge[order.status]}`}>{STATUS_LABEL[order.status] === 'Pedido na Fila' ? 'Preparando' : STATUS_LABEL[order.status]}</span>
             {order.paymentMethod === 'PIX' && (
               <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${order.pixConfirmed ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
-                {order.pixConfirmed ? '✓ PIX' : '⏳ PIX pendente'}
+                {order.pixConfirmed ? ' PIX' : ' PIX pendente'}
               </span>
             )}
           </div>
@@ -1774,7 +1775,7 @@ const OrderCard: React.FC<{
           <p className="text-[11px] text-gray-500 mt-1">
             {order.date} • {itemsCount} ite{itemsCount !== 1 ? 'ns' : 'm'}
             {order.paymentMethod ? ` • ${order.paymentMethod}` : ''}
-            {order.paymentStatus === 'paid' ? ' • ✓ pago' : ''}
+            {order.paymentStatus === 'paid' ? ' •  pago' : ''}
           </p>
           {orderAddress(order) && (
             <p className="text-[11px] text-gray-500 flex items-center gap-1 mt-0.5">
@@ -1839,7 +1840,7 @@ const OrderCard: React.FC<{
               <span className="text-[#0B3D91]">{fmtBRL(order.total)}</span>
             </div>
             <p className="text-gray-500">Origem: <strong>{originLabel(order)}</strong>{order.address?.createdByName ? <> • Cadastrado por <strong>{order.address.createdByName}</strong></> : null}</p>
-            <p className={order.address?.cpfOnInvoice && order.address?.cpf ? 'text-gray-900 font-extrabold' : 'text-gray-500'}>🧾 {cpfLine(order)}</p>
+            <p className={order.address?.cpfOnInvoice && order.address?.cpf ? 'text-gray-900 font-extrabold' : 'text-gray-500'}> {cpfLine(order)}</p>
             {order.address?.note && <p className="text-gray-500">Observação: <strong>{order.address.note}</strong></p>}
             {order.couponCode && <p className="text-gray-500">Cupom usado: <strong>{order.couponCode}</strong></p>}
             {order.trackingCode && <p className="text-gray-500">Rastreio: <span className="font-mono">{order.trackingCode}</span></p>}
@@ -1987,7 +1988,7 @@ function HistoryModule({ orders, period, setPeriod, stats, onPrintOrder, cancelO
                       </p>
                     )}
                     <p className="text-[11px] text-gray-500 mt-1">
-                      {o.date}{o.paymentMethod ? ` • ${o.paymentMethod}` : ''}{o.paymentStatus === 'paid' ? ' • ✓ pago' : ''} • {(o.items || []).reduce((a, i) => a + i.quantity, 0)} itens
+                      {o.date}{o.paymentMethod ? ` • ${o.paymentMethod}` : ''}{o.paymentStatus === 'paid' ? ' •  pago' : ''} • {(o.items || []).reduce((a, i) => a + i.quantity, 0)} itens
                     </p>
                     {orderAddress(o) && (
                       <p className="text-[11px] text-gray-500 flex items-center gap-1 mt-0.5">
@@ -1996,7 +1997,7 @@ function HistoryModule({ orders, period, setPeriod, stats, onPrintOrder, cancelO
                     )}
                     {o.status === 'Cancelado' && (
                       <p className="text-[11px] text-red-700 font-bold mt-1">
-                        ❌ Cancelado{o.address?.cancelledByName ? ` por ${o.address.cancelledByName}` : ''}
+                         Cancelado{o.address?.cancelledByName ? ` por ${o.address.cancelledByName}` : ''}
                         {o.address?.cancelReason ? ` — ${o.address.cancelReason}` : ''} (não conta no faturamento)
                       </p>
                     )}
@@ -2466,7 +2467,7 @@ function ProductsModule({ products, addProduct, updateProduct, deleteProduct }: 
                       <span className="flex items-center gap-2.5">
                         {p.image
                           ? <img src={p.image} alt={p.name} className="w-9 h-9 object-cover rounded-lg shrink-0" />
-                          : <span className="text-lg shrink-0">📦</span>}
+                           : <Package className="w-5 h-5 shrink-0 text-gray-400" aria-hidden="true" />}
                         <span>
                           <span className="font-bold text-gray-800 block">{p.name}</span>
                           <span className="text-[11px] text-gray-400">{p.code || 'sem código'}{p.brand ? ` • ${p.brand}` : ''}</span>
@@ -3146,6 +3147,18 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
         >
           {savingDelivery ? 'Salvando…' : 'Salvar entrega e transportadoras'}
         </button>
+      </div>
+
+      <div className={cardClass}>
+        <h3 className="text-sm font-extrabold text-gray-900 flex items-center gap-2">
+          <MonitorSmartphone className="w-4 h-4 text-[#0B3D91]" /> Aplicativos instaláveis (loja e admin separados)
+        </h3>
+        <div className="text-xs text-gray-500 mt-1 leading-relaxed space-y-2">
+          <p>São <strong>dois aplicativos separados</strong>: um não substitui o outro.</p>
+          <p><strong>Capitão Embalagens (loja do cliente):</strong> abra a página inicial da loja no Chrome, toque nos três pontinhos e escolha <strong>Instalar aplicativo</strong> (no computador: ícone de instalar na barra de endereço). Abre direto na loja.</p>
+          <p><strong>Capitão Admin (administração):</strong> abra esta página <strong>/admin</strong> no Chrome, toque nos três pontinhos e escolha <strong>Instalar aplicativo</strong>. O ícone tem faixa âmbar escrita ADM e abre direto na administração.</p>
+          <p>Instale os dois no mesmo aparelho sem problema: cada um fica com seu ícone, nome e tela próprios.</p>
+        </div>
       </div>
 
       <div className={cardClass}>

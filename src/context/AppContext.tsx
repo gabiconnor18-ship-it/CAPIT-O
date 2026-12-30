@@ -442,7 +442,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     
     // Auto trigger notification
     addNotification(
-      "Produto Adicionado! 🛒",
+      "Produto Adicionado!",
       `Você adicionou ${quantity}x "${product.name}" ao seu carrinho.`
     );
   };
@@ -486,7 +486,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         if (product) {
           addNotification(
-            "Favoritado! ❤️",
+            "Favoritado!",
             `"${product.name}" foi adicionado aos seus favoritos.`
           );
         }
@@ -588,7 +588,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .then(data => { if (data && data.length > 0) setProducts(data); })
       .catch(() => {});
     addNotification(
-      "Pedido registrado no servidor! 🎉🛒",
+      "Pedido registrado no servidor!",
       paymentMethod === 'PIX' && !serverOrder.pixConfirmed
         ? `Pedido ${serverOrder.id} criado. Pague o PIX para confirmarmos o pagamento.`
         : `Pedido ${serverOrder.id} confirmado no backend da Capitão Embalagens.`
@@ -612,7 +612,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .then(data => { if (data && data.length > 0) setProducts(data); })
       .catch(() => {});
     addNotification(
-      "Pedido cadastrado! 🧾",
+      "Pedido cadastrado!",
       `Pedido ${serverOrder.id} entrou na aba Preparando do PDV.`
     );
     return serverOrder;
@@ -902,10 +902,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const saved = await clientUploadPixReceipt(orderId, base64Receipt, updatedHistory);
       setOrders(prev => prev.map(ord => ord.id === orderId ? { ...saved, pixReceipt: saved.pixReceipt ?? base64Receipt, hasPixReceipt: true } : ord));
-      addNotification("Comprovante Enviado! 📄", "Seu comprovante PIX foi enviado com sucesso e está em análise!");
+      addNotification("Comprovante Enviado!", "Seu comprovante PIX foi enviado com sucesso e está em análise!");
     } catch (err: any) {
       console.error("Erro ao fazer upload do comprovante PIX:", err);
-      addNotification("Comprovante não enviado ❌", err.message || "O comprovante não foi enviado ao servidor. Tente novamente.");
+      addNotification("Comprovante não enviado", err.message || "O comprovante não foi enviado ao servidor. Tente novamente.");
       throw err;
     }
   };
@@ -927,10 +927,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const saved = await clientConfirmPixPayment(orderId, updatedHistory);
       setOrders(prev => prev.map(ord => ord.id === orderId ? { ...saved, pixReceipt: saved.pixReceipt ?? ord.pixReceipt, address: { ...saved.address, cpf: saved.address?.cpf ?? ord.address?.cpf } } : ord));
-      addNotification("Pagamento Confirmado! ✅", `O pedido ${orderId} foi confirmado e enviado para separação!`);
+      addNotification("Pagamento Confirmado!", `O pedido ${orderId} foi confirmado e enviado para separação!`);
     } catch (err: any) {
       console.error("Erro ao confirmar pagamento PIX:", err);
-      addNotification("PIX não confirmado ❌", err.message || "O PIX não foi confirmado no servidor. Tente novamente.");
+      addNotification("PIX não confirmado", err.message || "O PIX não foi confirmado no servidor. Tente novamente.");
       throw err;
     }
   };
@@ -944,14 +944,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ): Promise<Product> => {
     const backendProduct = await clientAddProduct(newProd);
     setProducts(prev => [backendProduct, ...prev.filter(p => p.id !== backendProduct.id)]);
-    addNotification("Novo Produto Cadastrado! 📝", `O produto "${backendProduct.name}" foi salvo no banco e já pode ser vendido.`);
+    addNotification("Novo Produto Cadastrado!", `O produto "${backendProduct.name}" foi salvo no banco e já pode ser vendido.`);
     return backendProduct;
   };
 
   const updateProduct = async (updated: Product): Promise<Product> => {
     const backendProduct = await clientUpdateProduct(updated);
     setProducts(prev => prev.map(p => p.id === updated.id ? backendProduct : p));
-    addNotification("Produto Sincronizado! ⚙️", `O produto "${backendProduct.name}" foi salvo no servidor.`);
+    addNotification("Produto Sincronizado!", `O produto "${backendProduct.name}" foi salvo no servidor.`);
     return backendProduct;
   };
 
@@ -960,7 +960,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await clientDeleteProduct(productId);
     setProducts(prev => prev.filter(item => item.id !== productId));
     if (p) {
-      addNotification("Produto Removido! 🗑️", `O produto "${p.name}" foi removido do banco.`);
+      addNotification("Produto Removido!", `O produto "${p.name}" foi removido do banco.`);
     }
   };
 
@@ -968,7 +968,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addCoupon = async (coupon: Coupon): Promise<void> => {
     const created = await clientCreateCoupon(coupon);
     setCoupons(prev => [created, ...prev.filter(c => c.code !== created.code)]);
-    addNotification("Cupom de Desconto Criado! 🏷️", `O cupom "${created.code}" está ativo para compras.`);
+    addNotification("Cupom de Desconto Criado!", `O cupom "${created.code}" está ativo para compras.`);
   };
 
   const toggleCouponStatus = async (code: string): Promise<void> => {
@@ -982,7 +982,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteCoupon = async (code: string): Promise<void> => {
     await clientDeleteCoupon(code);
     setCoupons(prev => prev.filter(c => c.code !== code));
-    addNotification("Cupom Removido 🏷️", `O cupom "${code}" foi removido do servidor.`);
+    addNotification("Cupom Removido", `O cupom "${code}" foi removido do servidor.`);
   };
 
   // Extras list managers
@@ -1022,7 +1022,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     setSchoolList(prev => prev.map(item => addedIds.has(item.id) ? { ...item, addedToCart: true } : item));
     addNotification(
-      added > 0 ? "Lista adicionada ao carrinho 🎒" : "Nenhum item disponível",
+      added > 0 ? "Lista adicionada ao carrinho" : "Nenhum item disponível",
       added > 0
         ? `${added} ${added === 1 ? "item da sua lista foi adicionado" : "itens da sua lista foram adicionados"} ao carrinho. Confira quantidades e estoque antes de finalizar.`
         : "Nenhum item da lista corresponde a um produto em estoque no catálogo agora."
@@ -1075,14 +1075,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       clientUpdateCustomerProfile(user.id, name, email, phone, updatedAddresses)
       .then(savedUser => {
         setUser(savedUser);
-        addNotification("Perfil Sincronizado! 👤", "Seus dados cadastrais foram salvos e sincronizados com o servidor oficial da Capitão Embalagens.");
+        addNotification("Perfil Sincronizado!", "Seus dados cadastrais foram salvos e sincronizados com o servidor oficial da Capitão Embalagens.");
       })
       .catch(err => {
         console.error("Erro ao sincronizar perfil com o backend:", err);
-        addNotification("Perfil salvo só localmente ⚠️", "Não foi possível sincronizar com o servidor; os dados ficaram apenas neste aparelho.");
+        addNotification("Perfil salvo só localmente", "Não foi possível sincronizar com o servidor; os dados ficaram apenas neste aparelho.");
       });
     } else {
-      addNotification("Perfil Atualizado! 👤", "Seus dados cadastrais foram salvos com sucesso.");
+      addNotification("Perfil Atualizado!", "Seus dados cadastrais foram salvos com sucesso.");
     }
   };
 
@@ -1124,7 +1124,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ? [...user.addresses.map(a => ({ ...a, isDefault: false })), newAddress]
       : [...user.addresses, newAddress];
     const saved = await persistAddresses(next);
-    addNotification("Endereço cadastrado! 📍", "Seu endereço de entrega foi salvo na sua conta.");
+    addNotification("Endereço cadastrado!", "Seu endereço de entrega foi salvo na sua conta.");
     return saved.find(a => a.id === newAddress.id) || newAddress;
   };
 
@@ -1143,20 +1143,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : a
     );
     const saved = await persistAddresses(next);
-    addNotification("Endereço atualizado! 📍", "As alterações foram salvas na sua conta.");
+    addNotification("Endereço atualizado!", "As alterações foram salvas na sua conta.");
     return saved.find(a => a.id === id) || { ...data, id };
   };
 
   const deleteAddress = async (id: string): Promise<void> => {
     const next = user.addresses.filter(a => a.id !== id);
     await persistAddresses(next);
-    addNotification("Endereço excluído 🗑️", "O endereço foi removido da sua conta.");
+    addNotification("Endereço excluído", "O endereço foi removido da sua conta.");
   };
 
   const setDefaultAddress = async (id: string): Promise<void> => {
     const next = user.addresses.map(a => ({ ...a, isDefault: a.id === id }));
     await persistAddresses(next);
-    addNotification("Endereço principal definido ⭐", "Este será o endereço usado nas suas entregas.");
+    addNotification("Endereço principal definido", "Este será o endereço usado nas suas entregas.");
   };
 
   const loginCustomer = async (email: string, password: string): Promise<{ isAdmin: boolean; staffRole: StaffRole | null }> => {
@@ -1170,7 +1170,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setUser(profile);
     setStaffRole(role);
     setIsLogged(true);
-    addNotification("Login efetuado com sucesso! 🎉", `Bem-vindo de volta${profile.name ? `, ${profile.name}` : ""}!`);
+    addNotification("Login efetuado com sucesso!", `Bem-vindo de volta${profile.name ? `, ${profile.name}` : ""}!`);
     return { isAdmin: role === 'admin', staffRole: role };
   };
 
@@ -1183,7 +1183,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const { session, needsEmailConfirmation } = await authSignUp(name, email, password, phone);
     if (needsEmailConfirmation || !session) {
       addNotification(
-        "Cadastro criado! 📧",
+        "Cadastro criado!",
         "Enviamos um e-mail de confirmação. Confirme sua conta para poder entrar."
       );
       return { needsEmailConfirmation: true };
@@ -1195,7 +1195,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setUser(profile);
     setStaffRole(role);
     setIsLogged(true);
-    addNotification("Cadastro realizado! 🎉", `Bem-vindo à Capitão Embalagens${profile.name ? `, ${profile.name}` : ""}!`);
+    addNotification("Cadastro realizado!", `Bem-vindo à Capitão Embalagens${profile.name ? `, ${profile.name}` : ""}!`);
     return { needsEmailConfirmation: false };
   };
 
@@ -1210,13 +1210,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setUser(INITIAL_USER);
     setOrders([]);
     setCoupons([]);
-    addNotification("Sessão Encerrada 👋", "Volte sempre à Capitão Embalagens!");
+    addNotification("Sessão Encerrada", "Volte sempre à Capitão Embalagens!");
   };
 
   const updateWhatsappSettings = (number: string, message: string) => {
     setWhatsappNumber(number);
     setWhatsappMessage(message);
-    addNotification("Configurações do WhatsApp Salvas! 🦫📱", "As informações de contato foram atualizadas.");
+    addNotification("Configurações do WhatsApp Salvas!", "As informações de contato foram atualizadas.");
   };
 
   return (

@@ -486,7 +486,7 @@ function AppContent() {
             <div className="flex-1 space-y-1">
               <p className="text-xs font-black flex items-center gap-1 text-amber-300">
                 <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                Sua privacidade 🛡️
+                Sua privacidade
               </p>
               <p className="text-[10px] text-slate-300 leading-snug">
                 Guardamos no seu navegador itens como carrinho, favoritos e tema para a loja funcionar. Dados de conta e pedidos são usados para processar sua compra.

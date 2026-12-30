@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Order } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
-import { User, MapPin, History, Gift, Award, Settings, CheckCircle2, Truck, ChevronRight, X, Clock, HelpCircle, Save, FileText, Plus, Pencil, Trash2, Star } from 'lucide-react';
+import { User, MapPin, History, Gift, Award, Settings, CheckCircle2, Truck, ChevronRight, X, Clock, HelpCircle, Save, FileText, Plus, Pencil, Trash2, Star, Trophy, Phone, LogOut, Package, MessageCircle, ClipboardList, Home } from 'lucide-react';
 import { DeliveryAddress } from '../types';
 import { AddressForm, formatAddress } from './AddressForm';
 
@@ -54,7 +54,7 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
     setAddressBusyId(addr.id);
     try {
       await deleteAddress(addr.id);
-      flashAddressSuccess('✓ Endereço excluído.');
+      flashAddressSuccess(' Endereço excluído.');
     } catch (err: any) {
       setAddressError(err?.message || 'Não foi possível excluir o endereço.');
     } finally {
@@ -67,7 +67,7 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
     setAddressBusyId(addr.id);
     try {
       await setDefaultAddress(addr.id);
-      flashAddressSuccess('✓ Endereço principal definido.');
+      flashAddressSuccess(' Endereço principal definido.');
     } catch (err: any) {
       setAddressError(err?.message || 'Não foi possível definir o endereço principal.');
     } finally {
@@ -87,20 +87,20 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
         />
         <div className="flex-1 min-w-0">
           <span className="bg-[#FBC02D] text-slate-900 text-[9px] font-bold tracking-widest px-2.5 py-0.5 rounded-full uppercase">
-            Membro Capitão Clube Gold 🏆
+            Membro Capitão Clube Gold <Trophy className="w-3.5 h-3.5 inline -mt-0.5 text-amber-500" aria-hidden="true" />
           </span>
           <h2 className="text-lg sm:text-xl font-semibold mt-1.5 leading-tight truncate">{user.name}</h2>
           <p className="text-xs text-blue-100 font-medium">{user.email}</p>
           <div className="flex flex-wrap gap-x-4 gap-y-1.5 mt-3 text-[10px] text-blue-100 justify-center sm:justify-start items-center">
-            <span className="flex items-center gap-1">📱 {user.phone}</span>
-            <span className="flex items-center gap-1">📍 {(user.addresses.find(a => a.isDefault) || user.addresses[0])
+            <span className="flex items-center gap-1"><Phone className="w-3.5 h-3.5" aria-hidden="true" /> {user.phone}</span>
+            <span className="flex items-center gap-1"><MapPin className="w-3.5 h-3.5" aria-hidden="true" /> {(user.addresses.find(a => a.isDefault) || user.addresses[0])
               ? `${(user.addresses.find(a => a.isDefault) || user.addresses[0]).city} - ${(user.addresses.find(a => a.isDefault) || user.addresses[0]).state}`
               : "Sem endereço cadastrado"}</span>
             <button
               onClick={logoutCustomer}
               className="text-[#FBC02D] hover:text-amber-300 font-bold cursor-pointer transition-colors flex items-center gap-0.5 ml-2 border border-[#FBC02D]/35 rounded px-1.5 py-0.2"
             >
-              🚪 Sair
+              <LogOut className="w-3.5 h-3.5 inline -mt-0.5" aria-hidden="true" /> Sair
             </button>
 
           </div>
@@ -152,7 +152,7 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
             
             {orders.length === 0 ? (
               <div className="text-center py-12 bg-white dark:bg-gray-800 rounded-3xl border border-slate-100 dark:border-gray-700">
-                <span className="text-3xl">📦</span>
+                <Package className="w-10 h-10 mx-auto text-gray-300" aria-hidden="true" />
                 <p className="text-xs text-gray-400 mt-2">Você ainda não realizou nenhum pedido na Capitão Embalagens.</p>
               </div>
             ) : (
@@ -256,10 +256,10 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
                   onSubmit={async (data) => {
                     if (editingAddress) {
                       await updateAddress(editingAddress.id, data);
-                      flashAddressSuccess('✓ Endereço atualizado e salvo.');
+                      flashAddressSuccess(' Endereço atualizado e salvo.');
                     } else {
                       await addAddress(data);
-                      flashAddressSuccess('✓ Endereço cadastrado e salvo.');
+                      flashAddressSuccess(' Endereço cadastrado e salvo.');
                     }
                     setAddressFormOpen(false);
                     setEditingAddress(null);
@@ -270,7 +270,7 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
 
             {user.addresses.length === 0 && !addressFormOpen ? (
               <div className="text-center py-10 bg-white dark:bg-gray-800 rounded-3xl border border-slate-100 dark:border-gray-700 space-y-3 px-4">
-                <span className="text-3xl block">📍</span>
+                <MapPin className="w-10 h-10 mx-auto text-gray-300" aria-hidden="true" />
                 <p className="text-xs text-gray-500 dark:text-gray-400">
                   Você ainda não cadastrou nenhum endereço de entrega.
                 </p>
@@ -431,7 +431,7 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
                 onClick={logoutCustomer}
                 className="bg-red-50 hover:bg-red-100 text-red-600 dark:bg-red-950/20 dark:text-red-400 font-bold px-4 py-2.5 rounded-xl text-xs cursor-pointer transition-all active:scale-95"
               >
-                🚪 Sair da Conta
+                <LogOut className="w-4 h-4 inline -mt-0.5" aria-hidden="true" /> Sair da Conta
               </button>
               <button
                 type="submit"
@@ -442,7 +442,7 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
               </button>
             </div>
             {savedSuccess && (
-              <p className="text-[10px] text-emerald-600 font-bold text-right mt-1">✓ Seus dados foram salvos e sincronizados com segurança!</p>
+              <p className="text-[10px] text-emerald-600 font-bold text-right mt-1"> Seus dados foram salvos e sincronizados com segurança!</p>
             )}
           </form>
         )}
@@ -451,7 +451,7 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
           <div className="bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/40 p-4 rounded-3xl flex flex-col sm:flex-row items-center justify-between gap-4 text-left select-none">
             <div className="space-y-1">
               <h4 className="text-xs font-bold text-emerald-800 dark:text-emerald-400 flex items-center gap-1">
-                <span>📱 Precisa de ajuda?</span>
+                <span className="flex items-center gap-1"><Phone className="w-3.5 h-3.5" aria-hidden="true" /> Precisa de ajuda?</span>
               </h4>
               <p className="text-[11px] text-emerald-600 dark:text-emerald-500 leading-relaxed">
                 Use o atendimento da loja para dúvidas sobre pedido, entrega, cashback ou compras.
@@ -463,7 +463,7 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
               rel="noopener noreferrer"
               className="bg-[#25D366] hover:bg-[#20ba5a] text-white px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 shrink-0 transition-all hover:scale-103 shadow-xs"
             >
-              Suporte WhatsApp 💬
+              Suporte WhatsApp
             </a>) : (<span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300">WhatsApp ainda não configurado pela loja</span>)}
           </div>
         )}
@@ -499,10 +499,10 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
               {/* Visual Stepper */}
               <div className="flex justify-between items-center py-2 px-1 select-none">
                 {[
-                  { label: "Pendente", icon: "📋" },
-                  { label: "Preparando", icon: "📦" },
-                  { label: "Enviado", icon: "🚚" },
-                  { label: "Entregue", icon: "🏠" }
+                  { label: "Pendente", icon: <ClipboardList className="w-4 h-4" aria-hidden="true" /> },
+                  { label: "Preparando", icon: <Package className="w-4 h-4" aria-hidden="true" /> },
+                  { label: "Enviado", icon: <Truck className="w-4 h-4" aria-hidden="true" /> },
+                  { label: "Entregue", icon: <Home className="w-4 h-4" aria-hidden="true" /> }
                 ].map((step, idx) => {
                   const states = ["Pendente", "Preparando", "Enviado", "Entregue"];
                   const currentIdx = states.indexOf(trackingOrder.status);

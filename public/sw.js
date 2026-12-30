@@ -1,7 +1,7 @@
 /* Service worker da loja do cliente (Capitão Embalagens).
    Cache SOMENTE de assets estáticos do próprio site.
    Nunca cacheia /api, /admin, dados de usuário ou respostas autenticadas. */
-const CACHE = 'capitao-static-v1';
+const CACHE = 'capitao-static-v2';
 const PRECACHE = ['/', '/manifest.webmanifest', '/favicon.svg', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -11,7 +11,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('capitao-static-') && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Product, CATEGORIES } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
-import { Star, Heart, ShoppingCart, MessageCircle, ArrowRight, ShieldCheck, Truck, Percent, Award, Sparkles } from 'lucide-react';
+import { Star, Heart, ShoppingCart, MessageCircle, ArrowRight, ShieldCheck, Truck, Percent, Award, Sparkles, Backpack, Notebook, PenLine, Pencil, Eraser, Cog, Ruler, Folder, File, Files, Image, Palette, Paintbrush, Shapes, Monitor, Briefcase, Printer, Book, Gift, Lightbulb, Package, Zap, FolderOpen } from 'lucide-react';
 
 interface CustomerHomeProps {
   onSelectProduct: (product: Product) => void;
@@ -78,32 +78,33 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
   // Extract deals of the day (items with a promoPrice)
   const dealsOfTheDay = products.filter(p => p.promoPrice !== undefined).slice(0, 4);
 
-  // Quick Emoji Map for Categories
-  const getCategoryEmoji = (cat: string) => {
+  // Ícones SVG das categorias (sem emoji: não quebra em nenhum aparelho)
+  const getCategoryIcon = (cat: string) => {
+    const cls = "w-4 h-4";
     switch(cat) {
-      case "Material Escolar": return "🎒";
-      case "Cadernos": return "📓";
-      case "Mochilas": return "🎒";
-      case "Canetas": return "🖊️";
-      case "Lápis": return "✏️";
-      case "Borrachas": return "🧽";
-      case "Apontadores": return "⚙️";
-      case "Réguas": return "📐";
-      case "Pastas": return "📁";
-      case "Cartolinas": return "📄";
-      case "Papel Sulfite": return "📑";
-      case "Papel Fotográfico": return "🖼️";
-      case "Tintas": return "🎨";
-      case "Pincéis": return "🖌️";
-      case "Artesanato": return "🏺";
-      case "Informática": return "💻";
-      case "Escritório": return "💼";
-      case "Impressão": return "🖨️";
-      case "Encadernação": return "📒";
-      case "Plastificação": return "🛡️";
-      case "Presentes": return "🎁";
-      case "Decoração": return "💡";
-      default: return "🦫";
+      case "Material Escolar": return <Backpack className={cls} aria-hidden="true" />;
+      case "Cadernos": return <Notebook className={cls} aria-hidden="true" />;
+      case "Mochilas": return <Backpack className={cls} aria-hidden="true" />;
+      case "Canetas": return <PenLine className={cls} aria-hidden="true" />;
+      case "Lápis": return <Pencil className={cls} aria-hidden="true" />;
+      case "Borrachas": return <Eraser className={cls} aria-hidden="true" />;
+      case "Apontadores": return <Cog className={cls} aria-hidden="true" />;
+      case "Réguas": return <Ruler className={cls} aria-hidden="true" />;
+      case "Pastas": return <Folder className={cls} aria-hidden="true" />;
+      case "Cartolinas": return <File className={cls} aria-hidden="true" />;
+      case "Papel Sulfite": return <Files className={cls} aria-hidden="true" />;
+      case "Papel Fotográfico": return <Image className={cls} aria-hidden="true" />;
+      case "Tintas": return <Palette className={cls} aria-hidden="true" />;
+      case "Pincéis": return <Paintbrush className={cls} aria-hidden="true" />;
+      case "Artesanato": return <Shapes className={cls} aria-hidden="true" />;
+      case "Informática": return <Monitor className={cls} aria-hidden="true" />;
+      case "Escritório": return <Briefcase className={cls} aria-hidden="true" />;
+      case "Impressão": return <Printer className={cls} aria-hidden="true" />;
+      case "Encadernação": return <Book className={cls} aria-hidden="true" />;
+      case "Plastificação": return <ShieldCheck className={cls} aria-hidden="true" />;
+      case "Presentes": return <Gift className={cls} aria-hidden="true" />;
+      case "Decoração": return <Lightbulb className={cls} aria-hidden="true" />;
+      default: return <Package className={cls} aria-hidden="true" />;
     }
   };
 
@@ -234,7 +235,7 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
                 : "bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-slate-100 dark:border-gray-750 hover:border-gray-200"
             }`}
           >
-            🌟 Ver Todos
+            Ver Todos
           </button>
           {CATEGORIES.filter(cat => products.some(p => p.category === cat)).map(cat => (
             <button
@@ -246,7 +247,7 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
                   : "bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-slate-100 dark:border-gray-750 hover:border-gray-200"
               }`}
             >
-              <span>{getCategoryEmoji(cat)}</span>
+              <span>{getCategoryIcon(cat)}</span>
               <span>{cat}</span>
             </button>
           ))}
@@ -258,7 +259,7 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
         <section className="bg-amber-400/10 dark:bg-amber-400/5 p-4 rounded-2xl border border-amber-300/40 dark:border-amber-400/10 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-amber-300/20 dark:border-amber-400/10 pb-2">
             <div className="flex items-center gap-2">
-              <span className="p-1.5 bg-amber-400 text-blue-900 rounded-lg text-lg animate-bounce">⚡</span>
+              <span className="p-1.5 bg-amber-400 text-blue-900 rounded-lg animate-bounce"><Zap className="w-5 h-5" aria-hidden="true" /></span>
               <div>
                 <h3 className="text-base font-black text-gray-900 dark:text-white tracking-tight">
                   Produtos em promoção
@@ -351,7 +352,7 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
         <div className="flex justify-between items-center text-left">
           <div>
             <h3 className="text-base font-black text-gray-900 dark:text-white tracking-tight flex items-center gap-1.5">
-              <span>{selectedCategory === "Todos" ? "✨ Produtos em Destaque" : `📂 ${selectedCategory}`}</span>
+              <span>{selectedCategory === "Todos" ? "Produtos em Destaque" : selectedCategory}</span>
             </h3>
             <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-tight">
               {filteredProducts.length} itens encontrados para você
@@ -361,7 +362,7 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
 
         {filteredProducts.length === 0 ? (
           <div className="text-center py-16 px-6 bg-white dark:bg-gray-800 rounded-2xl border border-slate-100 dark:border-gray-700">
-            <span className="text-4xl">🦫</span>
+            <Package className="w-12 h-12 mx-auto text-gray-300" aria-hidden="true" />
             {products.length === 0 ? (
               <>
                 <h4 className="text-base font-black text-gray-800 dark:text-white mt-3">Nenhum produto cadastrado ainda — volte em breve</h4>
@@ -494,7 +495,7 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
             Monte sua lista
           </span>
           <h3 className="text-base sm:text-lg font-semibold tracking-tight mt-1">
-            Sua lista escolar 🎒
+            Sua lista escolar
           </h3>
           <p className="text-xs text-blue-100 leading-relaxed">
             Anote os itens que você precisa e adicione ao carrinho os que estiverem disponíveis no catálogo. A loja ainda não publica listas oficiais de escolas.
@@ -513,7 +514,7 @@ export const CustomerHome: React.FC<CustomerHomeProps> = ({
       <div className="fixed bottom-16 right-4 z-40 flex flex-col gap-2">
         {/* Playful Capivara tip bubble */}
         <div className="hidden sm:block max-w-xs bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 p-3 rounded-xl shadow-xl border border-slate-100 dark:border-gray-700 text-[10px] leading-snug font-medium select-none text-left relative">
-          <div className="font-semibold text-[#1565C0] dark:text-blue-400">🦫 Capitão Dica de Hoje:</div>
+          <div className="font-semibold text-[#1565C0] dark:text-blue-400">Capitão Dica de Hoje:</div>
           Confira preço e estoque no produto. No checkout, o PIX aparece somente quando estiver disponível.
           <div className="absolute -bottom-1 right-5 w-2 h-2 bg-white dark:bg-gray-800 border-r border-b border-slate-100 dark:border-gray-700 rotate-45" />
         </div>

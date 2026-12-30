@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { Search, ShoppingCart, Bell, Sun, Moon, Sparkles, X, MessageCircle } from 'lucide-react';
+import { Search, ShoppingCart, Bell, Sun, Moon, Sparkles, X, MessageCircle, Home, Backpack, User, Package } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Product } from '../types';
 
@@ -71,8 +71,8 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
             id="capi-header-logo"
           >
             <div className="bg-[#FBC02D] p-1.5 rounded-xl shadow-xs text-blue-900 flex items-center justify-center">
-              {/* Cute abstract Capybara representation using emoji & styling */}
-              <span className="text-xl font-bold leading-none">🦫</span>
+              {/* Logo da loja (ícone SVG, sem emoji) */}
+              <Package className="w-6 h-6" aria-hidden="true" />
             </div>
             <div>
               <h1 className="text-base sm:text-lg font-bold tracking-tight leading-tight flex items-center gap-1">
@@ -137,7 +137,7 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
               className="flex items-center gap-1.5 bg-white/10 hover:bg-white/15 text-white px-3 py-1.5 rounded-xl transition-all cursor-pointer font-semibold text-xs border border-white/10"
               id="capi-profile-button"
             >
-              <span className="text-sm">👤</span>
+              <User className="w-4 h-4" aria-hidden="true" />
               <span className="hidden sm:inline">Minha Conta</span>
             </button>
 
@@ -231,19 +231,19 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
               onClick={onNavigateToHome} 
               className="hover:text-white transition-colors cursor-pointer flex items-center gap-1"
             >
-              <span>🏠</span> Início
+              <Home className="w-3.5 h-3.5" aria-hidden="true" /> Início
             </button>
             <button 
               onClick={onOpenSchoolList} 
               className="hover:text-white transition-colors cursor-pointer flex items-center gap-1"
             >
-              <span>🎒</span> Lista Escolar
+              <Backpack className="w-3.5 h-3.5" aria-hidden="true" /> Lista Escolar
             </button>
             <button 
               onClick={onOpenChat} 
               className="hover:text-white transition-colors cursor-pointer flex items-center gap-1"
             >
-              <span>💬</span> Atendimento Online
+              <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" /> Atendimento Online
             </button>
           </div>
           {/* Faixa de frete: só aparece se a administração ligar em
@@ -292,7 +292,7 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
                       key={notif.id}
                       className="p-3 bg-gray-50 dark:bg-gray-800 rounded-xl border border-gray-100 dark:border-gray-700 flex gap-2 relative shadow-xs"
                     >
-                      <span className="text-base select-none">🦫</span>
+                      <Package className="w-4 h-4 mt-0.5 shrink-0 text-[#1565C0]" aria-hidden="true" />
                       <div className="flex-1 min-w-0">
                         <h4 className="text-xs font-bold text-gray-900 dark:text-white pr-4">{notif.title}</h4>
                         <p className="text-xs text-gray-600 dark:text-gray-300 mt-1 leading-relaxed">{notif.description}</p>

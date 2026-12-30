@@ -3,7 +3,8 @@ import { useApp } from '../context/AppContext';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   ShoppingCart, Trash2, ArrowLeft, Plus, Minus, Tag, Truck, CreditCard, 
-  ShieldCheck, QrCode, CheckCircle2, Ticket, Clock, Copy, Check, X
+  ShieldCheck, QrCode, CheckCircle2, Ticket, Clock, Copy, Check, X,
+  MapPin, AlertTriangle, Zap, Banknote, Receipt, NotebookPen, Gift, Lightbulb, Package
 } from 'lucide-react';
 import { Coupon } from '../types';
 import { clientGetPaymentConfig } from '../supabase';
@@ -82,8 +83,8 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
 
   const chosenDelivery =
     deliveryOptions.find(o => o.id === deliveryOption) || deliveryOptions[0];
-  const isPickup = chosenDelivery ? !chosenDelivery.requiresAddress : true;
-  const needsAddress = !isPickup && user.addresses.length === 0;
+  const isPickup = chosenDelivery ?!chosenDelivery.requiresAddress : true;
+  const needsAddress =!isPickup && user.addresses.length === 0;
   const selectedAddressValid = user.addresses.some(a => a.id === selectedAddressId);
 
   // Endereços podem carregar depois do login: mantém uma seleção válida,
@@ -345,7 +346,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
 
               {cart.length === 0 ? (
                 <div className="text-center py-16 bg-white dark:bg-gray-800 rounded-3xl border border-slate-100 dark:border-gray-700 space-y-3">
-                  <span className="text-4xl">🛒🦫</span>
+                  <ShoppingCart className="w-12 h-12 mx-auto text-gray-300" aria-hidden="true" />
                   <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300">Seu carrinho Capitão está vazio.</h3>
                   <p className="text-xs text-gray-400 max-w-xs mx-auto">Veja os produtos cadastrados e adicione o que você precisa.</p>
                   <button 
@@ -467,7 +468,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                       </div>
                     )}
                     {couponError && <p className="text-[10px] text-red-500 font-bold">{couponError}</p>}
-                    {couponSuccess && <p className="text-[10px] text-emerald-600 font-bold">✓ Cupom ativado com sucesso! Aproveite.</p>}
+                    {couponSuccess && <p className="text-[10px] text-emerald-600 font-bold"> Cupom ativado com sucesso! Aproveite.</p>}
                   </div>
 
                   {/* Summary math block */}
@@ -528,7 +529,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
               {/* 1. Address Section */}
               <div className="bg-white dark:bg-gray-800 rounded-3xl p-4 border border-slate-100 dark:border-gray-700 shadow-xs space-y-3">
                 <h3 className="text-sm font-semibold text-gray-900 dark:text-white tracking-tight flex items-center gap-1.5">
-                  <span className="text-lg">📍</span>
+                  <MapPin className="w-5 h-5 text-[#1565C0]" aria-hidden="true" />
                   Endereço de Entrega
                 </h3>
                 
@@ -541,7 +542,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                 {needsAddress && !showAddressForm && (
                   <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 rounded-xl p-3 space-y-2.5">
                     <p className="text-xs font-bold text-amber-800 dark:text-amber-400">
-                      ⚠️ Você ainda não tem endereço de entrega cadastrado.
+                      Você ainda não tem endereço de entrega cadastrado.
                     </p>
                     <p className="text-[11px] text-amber-700 dark:text-amber-500 leading-relaxed">
                       Para receber em casa, cadastre um endereço. Ou escolha Retirada na Loja/Balcão, que não precisa de endereço.
@@ -651,8 +652,8 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
 
                 <div className="grid grid-cols-2 gap-2 pb-2">
                   {[
-                    { id: "PIX", label: pixEnabled ? "PIX" : "PIX (indisponível)", icon: "⚡" },
-                    { id: "OnDelivery", label: "Na Entrega", icon: "💵" }
+                    { id: "PIX", label: pixEnabled ? "PIX" : "PIX (indisponível)", icon: <Zap className="w-5 h-5 text-amber-500" aria-hidden="true" /> },
+                    { id: "OnDelivery", label: "Na Entrega", icon: <Banknote className="w-5 h-5 text-emerald-600" aria-hidden="true" /> }
                   ].map(pay => (
                     <button
                       key={pay.id}
@@ -699,7 +700,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
               {/* 4. CPF na nota */}
               <div className="bg-white dark:bg-gray-800 rounded-3xl p-4 border border-slate-100 dark:border-gray-700 shadow-xs space-y-3">
                 <h3 className="text-sm font-semibold text-gray-900 dark:text-white tracking-tight flex items-center gap-1.5">
-                  <span className="text-lg">🧾</span>
+                  <Receipt className="w-5 h-5 text-[#1565C0]" aria-hidden="true" />
                   Precisa de CPF na nota?
                 </h3>
                 <div className="grid grid-cols-2 gap-2">
@@ -743,7 +744,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
               {/* 5. Observação do pedido */}
               <div className="bg-white dark:bg-gray-800 rounded-3xl p-4 border border-slate-100 dark:border-gray-700 shadow-xs space-y-3">
                 <h3 className="text-sm font-semibold text-gray-900 dark:text-white tracking-tight flex items-center gap-1.5">
-                  <span className="text-lg">📝</span>
+                  <NotebookPen className="w-5 h-5 text-[#1565C0]" aria-hidden="true" />
                   Observação do pedido <span className="text-[10px] font-bold text-gray-400 uppercase">(opcional)</span>
                 </h3>
                 <label htmlFor="checkout-note" className="sr-only">Observação do pedido</label>
@@ -802,7 +803,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                 </div>
 
                 <div className="bg-slate-50 dark:bg-gray-800/50 p-3 rounded-xl text-[10px] text-gray-500 dark:text-gray-400 leading-snug border border-slate-100 dark:border-gray-700">
-                  🎁 <strong>Sua recompensa de fidelidade:</strong> Ao finalizar este pedido, você ganhará <strong>R$ {(subtotal * 0.05).toFixed(2)}</strong> de Capitão Cashback para usar na próxima compra, além de <strong>{Math.floor(subtotal / 5)} pontos</strong> de fidelidade!
+                  <Gift className="w-4 h-4 inline -mt-0.5 text-amber-500" aria-hidden="true" /> <strong>Sua recompensa de fidelidade:</strong> Ao finalizar este pedido, você ganhará <strong>R$ {(subtotal * 0.05).toFixed(2)}</strong> de Capitão Cashback para usar na próxima compra, além de <strong>{Math.floor(subtotal / 5)} pontos</strong> de fidelidade!
                 </div>
 
                 {orderError && (
@@ -823,7 +824,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                   <ShieldCheck className="w-5 h-5 text-[#FBC02D]" />
                   <span>{placingOrder
                     ? "Registrando pedido..."
-                    : !isLogged
+                    :!isLogged
                       ? "Entrar para finalizar o pedido"
                     : (!isPickup && !selectedAddressValid
                       ? "Cadastrar endereço para finalizar"
@@ -849,7 +850,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
             <div className="space-y-2">
               <CheckCircle2 className="w-16 h-16 text-emerald-600 mx-auto" />
               <h2 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white tracking-tight">
-                Pedido Registrado! 🎉
+                Pedido Registrado! 
               </h2>
               <p className="text-xs text-gray-500 dark:text-gray-400">
                 {placedOrder.paymentMethod === 'PIX' && !placedOrder.pixConfirmed
@@ -929,7 +930,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                       }}
                       className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 rounded-xl text-[10px] uppercase cursor-pointer"
                     >
-                      {copiedPix ? "✓ CÓDIGO COPIADO!" : "COPIAR CÓDIGO PIX"}
+                      {copiedPix ? " CÓDIGO COPIADO!" : "COPIAR CÓDIGO PIX"}
                     </button>
                   </div>
                 )}
@@ -947,7 +948,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                 onClick={onNavigateToProfile}
                 className="bg-[#1565C0] hover:bg-[#1565C0]/90 text-white font-semibold py-2.5 px-5 rounded-xl text-xs cursor-pointer shadow-xs flex items-center justify-center gap-1.5 transition-all"
               >
-                📦 Ver meus pedidos
+                Ver meus pedidos
               </button>
               <button 
                 onClick={() => { clearCart(); setCartStep('cart'); onBackToShopping(); }}
@@ -1062,7 +1063,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                     <div className="p-5 bg-emerald-50 dark:bg-emerald-950/20 rounded-2xl border border-emerald-150 dark:border-emerald-900/40 text-center space-y-3">
                       <CheckCircle2 className="w-12 h-12 text-emerald-600 dark:text-emerald-400 mx-auto" />
                       <h4 className="text-sm font-bold text-emerald-800 dark:text-emerald-400">
-                        Pagamento confirmado! 🎉
+                        Pagamento confirmado! 
                       </h4>
                       <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-relaxed">
                         O Mercado Pago confirmou seu PIX e o pedido entrou em separação.
@@ -1081,7 +1082,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                 <div className="space-y-4">
                   <div className="p-4 bg-amber-50 dark:bg-amber-950/15 border border-amber-100 dark:border-amber-900/30 rounded-2xl text-left space-y-1.5">
                     <h4 className="text-xs font-bold text-amber-800 dark:text-amber-400 flex items-center gap-1.5">
-                      💵 Pagamento na Entrega Selecionado
+                      Pagamento na Entrega Selecionado
                     </h4>
                     <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-normal">
                       O seu pedido será processado imediatamente e o pagamento deverá ser realizado apenas no momento em que receber ou retirar os produtos.
@@ -1098,7 +1099,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                       <span className="font-bold text-gray-900 dark:text-white">{placedOrder.deliveryOption}</span>
                     </div>
                     <div className="border-t border-gray-200 dark:border-gray-700 pt-2 text-[10px] text-gray-400 leading-snug">
-                      💡 <strong>Dica:</strong> Nosso entregador leva maquininha de cartão portátil. Aceitamos dinheiro, PIX ou cartões de débito/crédito na maquininha!
+                      <Lightbulb className="w-4 h-4 inline -mt-0.5 text-amber-500" aria-hidden="true" /> <strong>Dica:</strong> Nosso entregador leva maquininha de cartão portátil. Aceitamos dinheiro, PIX ou cartões de débito/crédito na maquininha!
                     </div>
                   </div>
 

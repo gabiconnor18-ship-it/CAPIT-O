@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { SchoolListItem, GiftListItem, Product } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
-import { Sparkles, CheckSquare, Square, ShoppingCart, Gift, Plus, Check, Send, Camera, Eye, HelpCircle, X, QrCode } from 'lucide-react';
+import { Sparkles, CheckSquare, Square, ShoppingCart, Gift, Plus, Check, Send, Camera, Eye, HelpCircle, X, QrCode, Backpack, MessageCircle, Store, User } from 'lucide-react';
 
 interface ExtraFeaturesProps {
   activeView: 'school_list' | 'gift_list' | 'scanner' | 'chat';
@@ -123,11 +123,11 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
         {/* HEADER SECTION */}
         <div className="p-4 border-b border-gray-100 dark:border-gray-800 bg-blue-700 text-white flex justify-between items-center shrink-0">
           <div className="flex items-center gap-2">
-            <span className="text-xl select-none">
-              {activeView === 'school_list' && "🎒"}
-              {activeView === 'gift_list' && "🎁"}
-              {activeView === 'scanner' && "📷"}
-              {activeView === 'chat' && "🦫"}
+            <span className="select-none">
+              {activeView === 'school_list' && <Backpack className="w-6 h-6" aria-hidden="true" />}
+              {activeView === 'gift_list' && <Gift className="w-6 h-6" aria-hidden="true" />}
+              {activeView === 'scanner' && <Camera className="w-6 h-6" aria-hidden="true" />}
+              {activeView === 'chat' && <MessageCircle className="w-6 h-6" aria-hidden="true" />}
             </span>
             <div>
               <h3 className="font-black text-sm uppercase tracking-wider">
@@ -192,7 +192,7 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
               {/* Creator Form */}
               <form onSubmit={handleCreateGift} className="p-3.5 bg-gray-50 dark:bg-gray-800/50 rounded-2xl border border-gray-200 dark:border-gray-800 space-y-2.5">
                 <h4 className="text-xs font-black text-gray-800 dark:text-white uppercase tracking-tight flex items-center gap-1">
-                  <span>➕</span> Cadastrar Desejo de Presente
+                  <Plus className="w-4 h-4 inline -mt-0.5" aria-hidden="true" /> Cadastrar Desejo de Presente
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
@@ -217,7 +217,7 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
                 >
                   Cadastrar na Lista de Desejos
                 </button>
-                {giftCreated && <p className="text-[9px] text-emerald-600 font-bold">✓ Item cadastrado com sucesso!</p>}
+                {giftCreated && <p className="text-[9px] text-emerald-600 font-bold"> Item cadastrado com sucesso!</p>}
               </form>
 
               {/* Items listing */}
@@ -246,7 +246,7 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
                             : 'bg-blue-600 hover:bg-blue-700 border-blue-600 text-white'
                         }`}
                       >
-                        {item.reservedBy ? "✓ Reservado" : "Reservar"}
+                        {item.reservedBy ? " Reservado" : "Reservar"}
                       </button>
                     </div>
                   ))}
@@ -357,7 +357,7 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
                   rel="noopener noreferrer"
                   className="bg-[#25D366] hover:bg-[#20ba5a] text-white px-3 py-1.5 rounded-xl font-bold text-[10px] uppercase cursor-pointer flex items-center gap-1 shrink-0 transition-transform hover:scale-103"
                 >
-                  Falar no WhatsApp 💬
+                  Falar no WhatsApp
                 </a>
               </div>
               )}
@@ -371,7 +371,7 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
                       className={`flex gap-2 max-w-[85%] ${isSupport ? 'mr-auto text-left' : 'ml-auto flex-row-reverse text-right'}`}
                     >
                       <span className="text-base leading-none select-none shrink-0 mt-1">
-                        {msg.source === 'admin' ? "🏪" : isSupport ? "🦫" : "👤"}
+                        {msg.source === 'admin' ? <Store className="w-4 h-4" aria-hidden="true" /> : isSupport ? <MessageCircle className="w-4 h-4" aria-hidden="true" /> : <User className="w-4 h-4" aria-hidden="true" />}
                       </span>
                       <div className="space-y-0.5">
                         <span className={`text-[9px] font-black uppercase tracking-wide block px-1 ${msg.source === 'admin' ? 'text-orange-600 dark:text-orange-400' : 'text-gray-400'}`}>
@@ -398,7 +398,7 @@ export const ExtraFeatures: React.FC<ExtraFeaturesProps> = ({
                 )}
                 {chatTyping && (
                   <div className="flex gap-2 max-w-[85%] mr-auto text-left" aria-live="polite">
-                    <span className="text-base leading-none select-none shrink-0 mt-1">🦫</span>
+                    <MessageCircle className="w-4 h-4 shrink-0 mt-1 text-[#1565C0]" aria-hidden="true" />
                     <div className="p-2.5 rounded-2xl rounded-tl-none text-xs bg-blue-50 dark:bg-blue-950/20 text-gray-600 dark:text-gray-300 border border-blue-100/20">Digitando…</div>
                   </div>
                 )}

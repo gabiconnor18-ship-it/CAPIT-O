@@ -28,6 +28,10 @@ function pwaIconsPlugin(): Plugin {
     ['src/pwa-icons/icon-512.b64.txt', 'icons/icon-512.png'],
     ['src/pwa-icons/icon-maskable-512.b64.txt', 'icons/icon-maskable-512.png'],
     ['src/pwa-icons/apple-touch-icon-180.b64.txt', 'icons/apple-touch-icon-180.png'],
+    ['src/pwa-icons/admin-icon-192.b64.txt', 'icons/admin-icon-192.png'],
+    ['src/pwa-icons/admin-icon-512.b64.txt', 'icons/admin-icon-512.png'],
+    ['src/pwa-icons/admin-icon-maskable-512.b64.txt', 'icons/admin-icon-maskable-512.png'],
+    ['src/pwa-icons/admin-apple-touch-icon-180.b64.txt', 'icons/admin-apple-touch-icon-180.png'],
   ];
   return {
     name: 'pwa-icons',

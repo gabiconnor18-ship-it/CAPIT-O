@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { Search, ShoppingCart, Bell, Sun, Moon, Sparkles, X, MessageCircle, Home, Backpack, User, Package } from 'lucide-react';
+import { Search, ShoppingCart, Bell, Sun, Moon, Sparkles, X, MessageCircle, Home, Backpack, User, Package, CalendarClock } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Product } from '../types';
 
@@ -25,7 +25,7 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
   onOpenSchoolList,
   onOpenScanner
 }) => {
-  const { cart, activeTheme, toggleTheme, notifications, markNotificationsAsRead, shippingBanner } = useApp();
+  const { cart, activeTheme, toggleTheme, notifications, markNotificationsAsRead, shippingBanner, holidayNotice } = useApp();
   const [searchTerm, setSearchTerm] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
@@ -254,6 +254,14 @@ export const CustomerHeader: React.FC<CustomerHeaderProps> = ({
             </div>
           )}
         </div>
+        {/* Aviso de funcionamento (feriado): some sozinho após a validade
+            configurada no admin; não bloqueia a compra. */}
+        {holidayNotice && (
+          <div role="status" className="mt-3 flex items-center justify-center gap-2 rounded-xl bg-amber-400 px-3 py-2 text-center text-[11px] sm:text-xs font-extrabold text-slate-900">
+            <CalendarClock className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{holidayNotice.text}</span>
+          </div>
+        )}
       </div>
 
       {/* Notifications Drawer */}

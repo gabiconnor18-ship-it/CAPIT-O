@@ -192,6 +192,21 @@ export interface ShippingBannerSettings {
   text: string | null;
 }
 
+/** Aviso de funcionamento (feriado) no topo da loja, configurável no
+ * admin. Some sozinho depois de expiresAt; não bloqueia pedidos. */
+export interface HolidayNotice {
+  enabled: boolean;
+  text: string;
+  /** ISO; null = sem expiração. */
+  expiresAt: string | null;
+}
+
+export const DEFAULT_HOLIDAY_NOTICE: HolidayNotice = {
+  enabled: true,
+  text: "Funcionamento de Ano Novo: 31/12 e 01/01 estaremos fechados. Voltamos no próximo dia útil. Feliz Ano Novo!",
+  expiresAt: "2027-01-02T03:00:00.000Z",
+};
+
 export const DEFAULT_SHIPPING_BANNER: ShippingBannerSettings = {
   enabled: false,
   pickupText: "Retirada sem custo de frete",

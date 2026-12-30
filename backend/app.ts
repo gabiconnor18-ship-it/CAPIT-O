@@ -1189,16 +1189,86 @@ function receivingPixPublic(a: ReceivingAccount) {
   return { pixKeyType: a.pixKeyType, pixKey: a.pixKey, receiverName: a.receiverName, bankName: a.bankName };
 }
 
+// ---------------------------------------------------------------------------
+// Aviso de funcionamento/feriado (store_settings.holiday_notice).
+// Padrão no código (escolha do Gleison em 2026-12-30): loja fechada
+// 31/12 e 01/01, aviso some sozinho após 01/01/2027 (meia-noite de
+// 02/01 em America/Sao_Paulo). Admin pode editar texto, validade ou
+// desligar; linha salva no banco substitui o padrão. Só aviso: NÃO
+// bloqueia pedidos.
+// ---------------------------------------------------------------------------
+const HOLIDAY_NOTICE_KEY = "holiday_notice";
+const HOLIDAY_NOTICE_TEXT_MAX = 220;
+
+interface HolidayNotice {
+  enabled: boolean;
+  text: string;
+  expiresAt: string | null;
+}
+
+const DEFAULT_HOLIDAY_NOTICE: HolidayNotice = {
+  enabled: true,
+  text: "Funcionamento de Ano Novo: 31/12 e 01/01 estaremos fechados. Voltamos no próximo dia útil. Feliz Ano Novo!",
+  expiresAt: "2027-01-02T03:00:00.000Z",
+};
+
+function parseHolidayNotice(raw: unknown): { notice: HolidayNotice } | { error: string } {
+  if (!isRecord(raw)) return { error: "Aviso de funcionamento inválido." };
+  if (typeof raw.enabled !== "boolean") {
+    return { error: "Informe se o aviso de funcionamento fica ligado ou desligado." };
+  }
+  const text = cleanString(raw.text, HOLIDAY_NOTICE_TEXT_MAX);
+  if (raw.enabled && (!text || /[<>\u0000-\u001f\u007f]/.test(text))) {
+    return { error: `Texto do aviso inválido (1 a ${HOLIDAY_NOTICE_TEXT_MAX} caracteres, sem HTML).` };
+  }
+  let expiresAt: string | null = null;
+  if (raw.expiresAt !== null && raw.expiresAt !== undefined && raw.expiresAt !== "") {
+    if (typeof raw.expiresAt !== "string") return { error: "Validade do aviso inválida." };
+    const parsed = new Date(raw.expiresAt);
+    if (Number.isNaN(parsed.getTime())) return { error: "Validade do aviso inválida." };
+    expiresAt = parsed.toISOString();
+  }
+  return { notice: { enabled: raw.enabled, text: text || DEFAULT_HOLIDAY_NOTICE.text, expiresAt } };
+}
+
+async function readHolidayNotice(): Promise<{ notice: HolidayNotice; available: boolean }> {
+  if (!supabaseAdmin) return { notice: DEFAULT_HOLIDAY_NOTICE, available: false };
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("store_settings").select("value").eq("key", HOLIDAY_NOTICE_KEY).maybeSingle();
+    if (error) throw error;
+    if (!data) return { notice: DEFAULT_HOLIDAY_NOTICE, available: true };
+    const parsed = parseHolidayNotice(data.value);
+    if ("error" in parsed) {
+      console.error("store_settings.holiday_notice inválido:", parsed.error);
+      return { notice: DEFAULT_HOLIDAY_NOTICE, available: true };
+    }
+    return { notice: parsed.notice, available: true };
+  } catch (err) {
+    if (!isMissingStoreSettingsTable(err)) console.error("Erro ao ler holiday_notice:", err);
+    return { notice: DEFAULT_HOLIDAY_NOTICE, available: false };
+  }
+}
+
+/** Público: só quando ligado e dentro da validade; senão null. */
+function holidayNoticePublic(n: HolidayNotice) {
+  if (!n.enabled || !n.text) return null;
+  if (n.expiresAt && Date.now() >= new Date(n.expiresAt).getTime()) return null;
+  return { text: n.text, expiresAt: n.expiresAt };
+}
+
 // Público: só o que é exibido (faixa desligada = text null; WhatsApp
 // removido = whatsappNumber null e o botão/link some da loja).
 app.get("/api/store-settings", rateLimit(60, "store-settings"), async (_req, res) => {
-  const [{ settings, available }, whatsapp, delivery, receiving] = await Promise.all([
+  const [{ settings, available }, whatsapp, delivery, receiving, holiday] = await Promise.all([
     readShippingBanner(),
     readWhatsappNumber(),
     readDeliverySettings(),
     readReceivingAccount(),
+    readHolidayNotice(),
   ]);
   return res.json({
+    holidayNotice: holidayNoticePublic(holiday.notice),
     receivingPix: receivingPixPublic(receiving.account),
     shippingBanner: shippingBannerPayload(settings, delivery.options),
     // Cliente só enxerga opção ligada, com a taxa que será cobrada.
@@ -1210,14 +1280,16 @@ app.get("/api/store-settings", rateLimit(60, "store-settings"), async (_req, res
 
 // Admin: configuração completa para o painel de Configurações da loja.
 app.get("/api/admin/store-settings", ...staffOnly, rateLimit(60, "admin-store-settings"), async (req, res) => {
-  const [{ settings, available }, whatsapp, printer, delivery, receiving] = await Promise.all([
+  const [{ settings, available }, whatsapp, printer, delivery, receiving, holiday] = await Promise.all([
     readShippingBanner(),
     readWhatsappNumber(),
     readPrinterSettings(),
     readDeliverySettings(),
     readReceivingAccount(),
+    readHolidayNotice(),
   ]);
   return res.json({
+    holidayNotice: holiday.notice,
     // Dados bancários completos só para o administrador.
     receivingAccount: req.staffRole === "admin" ? receiving.account : null,
     receivingPix: receivingPixPublic(receiving.account),
@@ -1236,7 +1308,8 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
   const hasPrinter = body.printerSettings !== undefined;
   const hasDelivery = body.deliveryOptions !== undefined;
   const hasReceiving = body.receivingAccount !== undefined;
-  if (!hasBanner && !hasWhatsapp && !hasPrinter && !hasDelivery && !hasReceiving) {
+  const hasHoliday = body.holidayNotice !== undefined;
+  if (!hasBanner && !hasWhatsapp && !hasPrinter && !hasDelivery && !hasReceiving && !hasHoliday) {
     return res.status(400).json({ error: "Nada para salvar nas configurações da loja." });
   }
   const parsedBanner = hasBanner
@@ -1258,6 +1331,10 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
   const parsedReceiving = hasReceiving ? parseReceivingAccount(body.receivingAccount) : null;
   if (parsedReceiving && "error" in parsedReceiving) {
     return res.status(400).json({ error: parsedReceiving.error });
+  }
+  const parsedHoliday = hasHoliday ? parseHolidayNotice(body.holidayNotice) : null;
+  if (parsedHoliday && "error" in parsedHoliday) {
+    return res.status(400).json({ error: parsedHoliday.error });
   }
   const parsedDelivery = hasDelivery ? parseDeliverySettings(body.deliveryOptions) : null;
   if (parsedDelivery && "error" in parsedDelivery) {
@@ -1298,6 +1375,14 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
         updated_by: req.authUser!.id,
       });
     }
+    if (parsedHoliday && "notice" in parsedHoliday) {
+      rows.push({
+        key: HOLIDAY_NOTICE_KEY,
+        value: parsedHoliday.notice,
+        updated_at: now,
+        updated_by: req.authUser!.id,
+      });
+    }
     if (parsedDelivery && "settings" in parsedDelivery) {
       rows.push({
         key: DELIVERY_OPTIONS_KEY,
@@ -1310,14 +1395,16 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
       .from("store_settings")
       .upsert(rows, { onConflict: "key" });
     if (error) throw error;
-    const [{ settings }, whatsapp, printer, delivery, receiving] = await Promise.all([
+    const [{ settings }, whatsapp, printer, delivery, receiving, holiday] = await Promise.all([
       readShippingBanner(),
       readWhatsappNumber(),
       readPrinterSettings(),
       readDeliverySettings(),
       readReceivingAccount(),
+      readHolidayNotice(),
     ]);
     return res.json({
+      holidayNotice: holiday.notice,
       receivingAccount: receiving.account,
       receivingPix: receivingPixPublic(receiving.account),
       shippingBanner: shippingBannerPayload(settings, delivery.options),

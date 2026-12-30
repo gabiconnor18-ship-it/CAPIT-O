@@ -1,8 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
 import type { Session, User as AuthUser } from "@supabase/supabase-js";
-import type { Coupon, Product, Order, User, ShippingBannerSettings, PrinterSettings, DeliveryOption, Courier, CourierVehicleType, ReceivingAccount, ReceivingPixPublic } from "./types";
+import type { Coupon, Product, Order, User, ShippingBannerSettings, PrinterSettings, DeliveryOption, Courier, CourierVehicleType, ReceivingAccount, ReceivingPixPublic, HolidayNotice } from "./types";
 import { DEFAULT_PRINTER_SETTINGS } from "./types";
-import { DEFAULT_SHIPPING_BANNER, DEFAULT_DELIVERY_OPTIONS, DEFAULT_RECEIVING_ACCOUNT } from "./types";
+import { DEFAULT_SHIPPING_BANNER, DEFAULT_DELIVERY_OPTIONS, DEFAULT_RECEIVING_ACCOUNT, DEFAULT_HOLIDAY_NOTICE } from "./types";
 import { STORE_WHATSAPP_NUMBER } from "./storeContact";
 
 // ----------------------------------------------------
@@ -566,6 +566,8 @@ function normalizeShippingBanner(raw: any): ShippingBannerSettings {
 }
 
 export interface StoreSettingsData {
+  /** Aviso de funcionamento: público só recebe quando ativo; admin recebe completo. */
+  holidayNotice: HolidayNotice | null;
   shippingBanner: ShippingBannerSettings;
   /** Opções de entrega com taxa (público: só ligadas; admin: todas). */
   deliveryOptions: DeliveryOption[];
@@ -622,7 +624,24 @@ function normalizeDeliveryOptions(raw: any): DeliveryOption[] {
     });
 }
 
-function normalizeStoreSettings(data: any): StoreSettingsData {
+function normalizeHolidayNotice(raw: any, isAdminPayload: boolean): HolidayNotice | null {
+  // Servidor antigo sem o campo: vale o padrão (aviso de Ano Novo até expirar).
+  if (raw === undefined) {
+    const d = DEFAULT_HOLIDAY_NOTICE;
+    if (!isAdminPayload && d.expiresAt && Date.now() >= new Date(d.expiresAt).getTime()) return null;
+    return d;
+  }
+  if (!raw || typeof raw !== "object" || typeof raw.text !== "string" || !raw.text.trim()) return null;
+  const expiresAt = typeof raw.expiresAt === "string" ? raw.expiresAt : null;
+  const enabled = raw.enabled !== false;
+  if (!isAdminPayload) {
+    if (!enabled) return null;
+    if (expiresAt && Date.now() >= new Date(expiresAt).getTime()) return null;
+  }
+  return { enabled, text: raw.text.trim().slice(0, 220), expiresAt };
+}
+
+function normalizeStoreSettings(data: any, isAdminPayload = false): StoreSettingsData {
   // Servidor antigo sem o campo: mantém o número padrão da loja.
   const hasField = data && "whatsappNumber" in data;
   const number = hasField
@@ -631,6 +650,7 @@ function normalizeStoreSettings(data: any): StoreSettingsData {
         : null)
     : STORE_WHATSAPP_NUMBER;
   return {
+    holidayNotice: normalizeHolidayNotice(data?.holidayNotice, isAdminPayload),
     shippingBanner: normalizeShippingBanner(data?.shippingBanner),
     deliveryOptions: normalizeDeliveryOptions(data?.deliveryOptions),
     whatsappNumber: number,
@@ -655,7 +675,7 @@ export async function clientGetStoreSettings(): Promise<StoreSettingsData> {
 
 /** Admin: configuração completa para o painel de Configurações da loja. */
 export async function clientAdminGetStoreSettings(): Promise<StoreSettingsData> {
-  return normalizeStoreSettings(await safeFetchJson("/api/admin/store-settings"));
+  return normalizeStoreSettings(await safeFetchJson("/api/admin/store-settings"), true);
 }
 
 /**
@@ -673,13 +693,14 @@ export async function clientAdminUpdateStoreSettings(settings: {
   printerSettings?: PrinterSettings;
   deliveryOptions?: { id: string; fee: number; enabled: boolean }[];
   receivingAccount?: ReceivingAccount;
+  holidayNotice?: HolidayNotice;
 }): Promise<StoreSettingsData> {
   const data = await safeFetchJson("/api/admin/store-settings", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(settings),
   });
-  return normalizeStoreSettings(data);
+  return normalizeStoreSettings(data, true);
 }
 
 // ----------------------------------------------------

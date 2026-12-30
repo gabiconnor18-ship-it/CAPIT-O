@@ -12,6 +12,7 @@ import {
   GiftListItem,
   ShippingBannerSettings,
   DEFAULT_SHIPPING_BANNER,
+  HolidayNotice,
   DeliveryOption,
   DEFAULT_DELIVERY_OPTIONS,
   INITIAL_USER,
@@ -107,6 +108,8 @@ interface AppContextType {
   giftList: GiftListItem[];
   /** Faixa de frete do cabeçalho (admin liga/edita; desligada por padrão). */
   shippingBanner: ShippingBannerSettings;
+  /** Aviso de funcionamento/feriado ativo (null = nenhum). */
+  holidayNotice: HolidayNotice | null;
   /** Opções de entrega ligadas, com a taxa do servidor. */
   deliveryOptions: DeliveryOption[];
   refreshStoreSettings: () => Promise<void>;
@@ -266,17 +269,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // da loja. Sem API/tabela/configuração, continua escondida.
   const [shippingBanner, setShippingBanner] =
     useState<ShippingBannerSettings>(DEFAULT_SHIPPING_BANNER);
+  const [holidayNotice, setHolidayNotice] = useState<HolidayNotice | null>(null);
   const [deliveryOptions, setDeliveryOptions] =
     useState<DeliveryOption[]>(DEFAULT_DELIVERY_OPTIONS.filter(o => o.enabled));
   const refreshStoreSettings = async () => {
     try {
       const data = await clientGetStoreSettings();
       setShippingBanner(data.shippingBanner);
+      setHolidayNotice(data.holidayNotice);
       if (data.deliveryOptions.length > 0) setDeliveryOptions(data.deliveryOptions);
       // WhatsApp configurado no admin; removido lá = some da loja.
       setWhatsappNumber(data.whatsappNumber ?? '');
     } catch {
       setShippingBanner(DEFAULT_SHIPPING_BANNER);
+      setHolidayNotice(null);
       // Sem API, mantém o número padrão já exibido.
     }
   };
@@ -1234,6 +1240,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       schoolList,
       giftList,
       shippingBanner,
+      holidayNotice,
       deliveryOptions,
       refreshStoreSettings,
       activeTheme,

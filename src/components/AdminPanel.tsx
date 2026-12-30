@@ -13,15 +13,15 @@ import {
   clientAdminChatReply, clientAdminChatMarkRead,
   clientAdminGetStoreSettings, clientAdminUpdateStoreSettings,
 } from '../supabase';
-import { Product, Order, CATEGORIES, DEFAULT_PRINTER_SETTINGS, DEFAULT_DELIVERY_OPTIONS, DEFAULT_RECEIVING_ACCOUNT } from '../types';
+import { Product, Order, CATEGORIES, DEFAULT_PRINTER_SETTINGS, DEFAULT_DELIVERY_OPTIONS, DEFAULT_RECEIVING_ACCOUNT, DEFAULT_HOLIDAY_NOTICE } from '../types';
 import type { DeliveryOption } from '../types';
-import type { PrinterSettings, ReceivingAccount } from '../types';
+import type { PrinterSettings, ReceivingAccount, HolidayNotice } from '../types';
 import {
   Home, MonitorSmartphone, History, CircleDollarSign, FileBarChart, Wallet,
   Package, Boxes, CheckCircle2, Clock, FileText, Pencil, Plus, Trash2, X,
   Search, Download, ShieldCheck, LogOut, AlertTriangle, ArrowUpDown, Menu,
   DollarSign, ShoppingBag, Receipt, PackageCheck, RefreshCw, Eye, MapPin,
-  ChevronRight, Store, Bike, Minus, User, Phone, MessageCircle, Send, ArrowLeft, Settings, Truck, Printer, Users, Globe, Zap,
+  ChevronRight, Store, Bike, Minus, User, Phone, MessageCircle, Send, ArrowLeft, Settings, Truck, Printer, Users, Globe, Zap, CalendarClock,
 } from 'lucide-react';
 
 /**
@@ -2873,6 +2873,10 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
   const [savingReceiving, setSavingReceiving] = useState(false);
   const [receivingError, setReceivingError] = useState('');
   const [receivingSuccess, setReceivingSuccess] = useState('');
+  const [holiday, setHoliday] = useState<HolidayNotice>(DEFAULT_HOLIDAY_NOTICE);
+  const [savingHoliday, setSavingHoliday] = useState(false);
+  const [holidayError, setHolidayError] = useState('');
+  const [holidaySuccess, setHolidaySuccess] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -2893,6 +2897,7 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
         onPrinterSettingsChange(data.printerSettings);
         if (data.deliveryOptions.length > 0) setDeliveryOpts(data.deliveryOptions);
         if (data.receivingAccount) setReceiving(data.receivingAccount);
+        if (data.holidayNotice) setHoliday(data.holidayNotice);
       })
       .catch(err => { if (!cancelled) setError(err?.message || 'Não foi possível carregar as configurações.'); })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -3015,12 +3020,95 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
     }
   };
 
+  const saveHoliday = async () => {
+    setHolidayError(''); setHolidaySuccess('');
+    if (holiday.enabled && !holiday.text.trim()) {
+      setHolidayError('Escreva o texto do aviso ou desligue o aviso.');
+      return;
+    }
+    setSavingHoliday(true);
+    try {
+      const data = await clientAdminUpdateStoreSettings({
+        holidayNotice: { ...holiday, text: holiday.text.trim() },
+      });
+      setAvailable(data.available);
+      if (data.holidayNotice) setHoliday(data.holidayNotice);
+      await refreshStoreSettings();
+      setHolidaySuccess(holiday.enabled
+        ? 'Aviso salvo: ele já aparece no topo da loja e some sozinho após a validade.'
+        : 'Aviso desligado: nada aparece para o cliente.');
+    } catch (err: any) {
+      setHolidayError(err?.message || 'Não foi possível salvar o aviso. Tente novamente.');
+    } finally {
+      setSavingHoliday(false);
+    }
+  };
+
   if (loading) {
     return <div className={cardClass}><p className="text-sm text-gray-500">Carregando configurações…</p></div>;
   }
 
   return (
     <div className="space-y-4">
+      <div className={cardClass}>
+        <h3 className="text-sm font-extrabold text-gray-900 flex items-center gap-2">
+          <CalendarClock className="w-4 h-4 text-amber-500" /> Aviso de funcionamento (feriado)
+        </h3>
+        <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+          Faixa amarela no topo da loja avisando o cliente. É <strong>só aviso</strong>:
+          não bloqueia pedidos. Some sozinho depois da validade; edite o texto,
+          mude a data ou desligue quando quiser.
+        </p>
+
+        <label className="mt-4 flex items-center justify-between gap-4 rounded-xl border border-gray-200 p-4 cursor-pointer">
+          <span>
+            <span className="block text-sm font-extrabold text-gray-900">Mostrar o aviso na loja</span>
+            <span className="block text-xs text-gray-500 mt-0.5">
+              {holiday.enabled ? 'Ligado: o cliente vê o aviso no topo da loja.' : 'Desligado: nada aparece para o cliente.'}
+            </span>
+          </span>
+          <input type="checkbox" checked={holiday.enabled}
+            onChange={e => setHoliday(prev => ({ ...prev, enabled: e.target.checked }))}
+            className="h-6 w-6 shrink-0 accent-amber-500 cursor-pointer"
+            aria-label="Mostrar o aviso de funcionamento na loja" />
+        </label>
+
+        <div className="grid gap-3 sm:grid-cols-[1fr_220px] mt-4">
+          <label className="block">
+            <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Texto do aviso</span>
+            <input value={holiday.text} maxLength={220}
+              onChange={e => setHoliday(prev => ({ ...prev, text: e.target.value }))}
+              className={`${inputClass} mt-1`} aria-label="Texto do aviso de funcionamento" />
+          </label>
+          <label className="block">
+            <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Some depois de</span>
+            <input type="date"
+              value={holiday.expiresAt ? holiday.expiresAt.slice(0, 10) : ''}
+              onChange={e => setHoliday(prev => ({
+                ...prev,
+                expiresAt: e.target.value ? `${e.target.value}T03:00:00.000Z` : null,
+              }))}
+              className={`${inputClass} mt-1`} aria-label="Data em que o aviso some" />
+            <span className="text-[11px] text-gray-400">Vazio = não some sozinho. A data escolhida é o primeiro dia sem aviso.</span>
+          </label>
+        </div>
+
+        {holiday.enabled && holiday.text.trim() && (
+          <div className="mt-4 flex items-center justify-center gap-2 rounded-xl bg-amber-400 px-3 py-2 text-center text-[11px] sm:text-xs font-extrabold text-slate-900">
+            <CalendarClock className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{holiday.text.trim()}</span>
+          </div>
+        )}
+
+        {holidayError && <p className="mt-4 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-bold text-red-700">{holidayError}</p>}
+        {holidaySuccess && <p className="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-bold text-emerald-700">{holidaySuccess}</p>}
+
+        <button type="button" onClick={saveHoliday} disabled={savingHoliday || !available}
+          className="mt-5 bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-900 font-extrabold px-6 py-3 rounded-xl text-sm cursor-pointer transition-colors">
+          {savingHoliday ? 'Salvando…' : 'Salvar aviso'}
+        </button>
+      </div>
+
       <div className={cardClass}>
         <h3 className="text-sm font-extrabold text-gray-900 flex items-center gap-2">
           <Truck className="w-4 h-4 text-orange-500" /> Faixa de frete no cabeçalho da loja

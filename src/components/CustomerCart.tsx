@@ -31,6 +31,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
     refreshOrders,
     validateCoupon,
     clearCart,
+    deliveryOptions,
     isLogged,
     addAddress
   } = useApp();
@@ -43,7 +44,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
     user.addresses.find(a => a.isDefault)?.id || user.addresses[0]?.id || ""
   );
   const [showAddressForm, setShowAddressForm] = useState(false);
-  const [deliveryOption, setDeliveryOption] = useState<string>("Retirada na Loja");
+  const [deliveryOption, setDeliveryOption] = useState<string>("retirada");
   const [paymentMethod, setPaymentMethod] = useState<string>("OnDelivery");
   const [pixEnabled, setPixEnabled] = useState<boolean>(false);
   const [pixConfigLoaded, setPixConfigLoaded] = useState<boolean>(false);
@@ -79,7 +80,9 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
   const [pixStatus, setPixStatus] = useState<'pending' | 'success'>('pending');
   const [copiedPix, setCopiedPix] = useState(false);
 
-  const isPickup = deliveryOption === "Retirada na Loja";
+  const chosenDelivery =
+    deliveryOptions.find(o => o.id === deliveryOption) || deliveryOptions[0];
+  const isPickup = chosenDelivery ? !chosenDelivery.requiresAddress : true;
   const needsAddress = !isPickup && user.addresses.length === 0;
   const selectedAddressValid = user.addresses.some(a => a.id === selectedAddressId);
 
@@ -96,6 +99,13 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
       );
     }
   }, [user.addresses, selectedAddressId]);
+
+  // Opção desligada pelo admin some da lista: volta para a primeira ligada.
+  useEffect(() => {
+    if (deliveryOptions.length > 0 && !deliveryOptions.some(o => o.id === deliveryOption)) {
+      setDeliveryOption(deliveryOptions[0].id);
+    }
+  }, [deliveryOptions, deliveryOption]);
 
   // PIX só é oferecido se o Mercado Pago estiver configurado no servidor.
   useEffect(() => {
@@ -145,11 +155,9 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
   }, 0);
 
   // Dynamic Shipping Cost
-  const getShippingCost = () => {
-    if (deliveryOption === "Entrega Local") return 10.00;
-    if (deliveryOption === "Transportadora") return 19.90;
-    return 0.00; // Retirada
-  };
+  // Taxa exibida é a configurada pelo admin e vinda do servidor;
+  // o valor cobrado é sempre recalculado lá ao criar o pedido.
+  const getShippingCost = () => chosenDelivery?.fee ?? 0;
 
   const shippingCost = getShippingCost();
   // Desconto vem da validação no servidor (prévia); o valor definitivo é o
@@ -221,7 +229,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
       return;
     }
     if (!isPickup && !selectedAddressValid) {
-      setOrderError("Cadastre e selecione um endereço de entrega para finalizar, ou escolha Retirada na Loja.");
+      setOrderError("Cadastre e selecione um endereço de entrega para finalizar, ou escolha Retirada na Loja/Balcão.");
       setShowAddressForm(true);
       return;
     }
@@ -526,7 +534,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                 
                 {isPickup && (
                   <p className="text-[11px] text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-900/60 border border-gray-100 dark:border-gray-700 rounded-xl p-2.5">
-                    Retirada na Loja selecionada — endereço de entrega não é obrigatório. Se escolher entrega, cadastre um endereço abaixo.
+                    {chosenDelivery?.label || 'Retirada'} selecionado — endereço de entrega não é obrigatório. Se escolher entrega, cadastre um endereço abaixo.
                   </p>
                 )}
 
@@ -536,7 +544,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                       ⚠️ Você ainda não tem endereço de entrega cadastrado.
                     </p>
                     <p className="text-[11px] text-amber-700 dark:text-amber-500 leading-relaxed">
-                      Para receber em casa, cadastre um endereço. Ou volte para Retirada na Loja, que não precisa de endereço.
+                      Para receber em casa, cadastre um endereço. Ou escolha Retirada na Loja/Balcão, que não precisa de endereço.
                     </p>
                   </div>
                 )}
@@ -607,27 +615,27 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                   Método de Envio
                 </h3>
 
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Escolha como quer receber: retirada/balcão na loja ou envio por
+                  Entrega Local, Mercado Livre, Shopee, Expresso ou Transportadora.
+                </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {[
-                    { name: "Retirada na Loja", desc: "Prazo confirmado pela loja após o pedido", price: 0.00 },
-                    { name: "Entrega Local", desc: "Prazo confirmado pela loja após o pedido", price: 10.00 },
-                    { name: "Transportadora", desc: "Prazo confirmado pela loja após o pedido", price: 19.90 }
-                  ].map(opt => (
+                  {deliveryOptions.map(opt => (
                     <div
-                      key={opt.name}
-                      onClick={() => setDeliveryOption(opt.name)}
+                      key={opt.id}
+                      onClick={() => setDeliveryOption(opt.id)}
                       className={`p-3 rounded-xl border cursor-pointer transition-all text-left flex flex-col justify-between ${
-                        deliveryOption === opt.name
+                        deliveryOption === opt.id
                           ? 'border-[#1565C0] bg-[#1565C0]/5 dark:bg-[#1565C0]/10'
                           : 'border-gray-200 dark:border-gray-700 hover:border-gray-300'
                       }`}
                     >
                       <div>
-                        <p className="text-xs font-semibold text-gray-850 dark:text-white leading-tight">{opt.name}</p>
+                        <p className="text-xs font-semibold text-gray-850 dark:text-white leading-tight">{opt.label}</p>
                         <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">{opt.desc}</p>
                       </div>
                       <span className="text-xs font-bold text-[#1565C0] dark:text-blue-400 mt-3 block">
-                        {opt.price === 0 ? "GRÁTIS" : `R$ ${opt.price.toFixed(2)}`}
+                        {opt.fee === 0 ? "GRÁTIS" : `R$ ${opt.fee.toFixed(2)}`}
                       </span>
                     </div>
                   ))}
@@ -764,7 +772,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                   </div>
 
                   <div className="flex justify-between text-gray-500 dark:text-gray-400">
-                    <span>Custo do Frete ({deliveryOption})</span>
+                    <span>Custo do Frete ({chosenDelivery?.label || deliveryOption})</span>
                     <span className="font-semibold text-gray-800 dark:text-white">
                       {shippingCost === 0 ? "GRÁTIS" : `R$ ${shippingCost.toFixed(2)}`}
                     </span>
@@ -804,7 +812,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                 )}
                 {!isPickup && !selectedAddressValid && (
                   <p className="text-[11px] text-amber-700 dark:text-amber-400 font-bold bg-amber-50 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/40 rounded-xl p-2.5">
-                    Cadastre um endereço de entrega acima para finalizar — ou escolha Retirada na Loja.
+                    Cadastre um endereço de entrega acima para finalizar — ou escolha Retirada na Loja/Balcão.
                   </p>
                 )}
                 <button

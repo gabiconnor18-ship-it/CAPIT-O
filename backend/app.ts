@@ -341,15 +341,157 @@ function parseCpfOnInvoice(
   return { ok: true, cpfOnInvoice: true, cpf };
 }
 
-// Frete cobrado no checkout (fonte de verdade do servidor). A faixa de
-// frete do cabeçalho, quando a administração liga, reflete estes valores —
-// o admin edita só os textos/rótulos, nunca um valor divergente do cobrado.
-const SHIPPING_BY_DELIVERY: Record<string, number> = {
-  "Retirada na Loja": 0,
-  Retirada: 0,
-  "Entrega Local": 10.0,
-  Transportadora: 19.9,
+// Opções de entrega/transportadora (fonte de verdade do servidor).
+// O admin configura taxa e liga/desliga em Configurações da loja
+// (store_settings.delivery_options); rótulo e exigência de endereço são
+// fixos aqui para o cliente nunca inventar opção nem taxa. O rótulo é o
+// que fica gravado no pedido (delivery_option) e sai na comanda.
+type DeliveryOptionId =
+  | "retirada" | "balcao" | "entrega_local" | "mercado_livre"
+  | "shopee" | "expresso" | "transportadora";
+
+interface DeliveryOptionDef {
+  id: DeliveryOptionId;
+  label: string;
+  desc: string;
+  defaultFee: number;
+  requiresAddress: boolean;
+}
+
+const DELIVERY_OPTION_DEFS: DeliveryOptionDef[] = [
+  { id: "retirada", label: "Retirada na Loja", desc: "Você retira na loja, sem custo de frete", defaultFee: 0, requiresAddress: false },
+  { id: "balcao", label: "Balcão", desc: "Atendimento e retirada direto no balcão da loja", defaultFee: 0, requiresAddress: false },
+  { id: "entrega_local", label: "Entrega Local", desc: "Entrega feita pela própria loja na região", defaultFee: 10, requiresAddress: true },
+  { id: "mercado_livre", label: "Mercado Livre", desc: "Envio pelo Mercado Livre (Mercado Envios)", defaultFee: 19.9, requiresAddress: true },
+  { id: "shopee", label: "Shopee", desc: "Envio pela Shopee (Shopee Xpress)", defaultFee: 19.9, requiresAddress: true },
+  { id: "expresso", label: "Expresso", desc: "Envio expresso, prazo confirmado pela loja", defaultFee: 29.9, requiresAddress: true },
+  { id: "transportadora", label: "Transportadora", desc: "Envio por transportadora, prazo confirmado pela loja", defaultFee: 19.9, requiresAddress: true },
+];
+
+// Rótulos antigos (pedidos já gravados / clientes antigos do front).
+const LEGACY_DELIVERY_IDS: Record<string, DeliveryOptionId> = {
+  Retirada: "retirada",
+  Entrega: "entrega_local",
 };
+
+interface DeliveryOptionSetting { id: DeliveryOptionId; fee: number; enabled: boolean; }
+
+const DEFAULT_DELIVERY_SETTINGS: DeliveryOptionSetting[] =
+  DELIVERY_OPTION_DEFS.map(d => ({ id: d.id, fee: d.defaultFee, enabled: true }));
+
+interface ResolvedDeliveryOption extends DeliveryOptionDef {
+  fee: number;
+  enabled: boolean;
+}
+
+function resolveDeliveryOptions(settings: DeliveryOptionSetting[]): ResolvedDeliveryOption[] {
+  const byId = new Map(settings.map(s => [s.id, s]));
+  return DELIVERY_OPTION_DEFS.map(def => {
+    const s = byId.get(def.id);
+    return { ...def, fee: s ? s.fee : def.defaultFee, enabled: s ? s.enabled : true };
+  });
+}
+
+/** Aceita id ("mercado_livre") ou rótulo ("Mercado Livre"/legado). */
+function findDeliveryOption(
+  options: ResolvedDeliveryOption[],
+  raw: unknown
+): ResolvedDeliveryOption | null {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  if (!value) return null;
+  return (
+    options.find(o => o.id === value || o.label === value) ||
+    options.find(o => o.id === LEGACY_DELIVERY_IDS[value]) ||
+    null
+  );
+}
+
+/** Valida a configuração vinda do admin ou do banco (conjunto completo). */
+function parseDeliverySettings(
+  raw: unknown
+): { settings: DeliveryOptionSetting[] } | { error: string } {
+  if (!Array.isArray(raw)) return { error: "Configuração de entrega inválida." };
+  const seen = new Set<string>();
+  const settings: DeliveryOptionSetting[] = [];
+  for (const entry of raw) {
+    if (!isRecord(entry)) return { error: "Configuração de entrega inválida." };
+    const def = DELIVERY_OPTION_DEFS.find(d => d.id === entry.id);
+    if (!def || seen.has(def.id)) {
+      return { error: "Opção de entrega desconhecida ou repetida." };
+    }
+    seen.add(def.id);
+    const fee = Number(entry.fee);
+    if (!Number.isFinite(fee) || fee < 0 || fee > 1000) {
+      return { error: `Taxa inválida em ${def.label}: informe de R$ 0,00 a R$ 1.000,00.` };
+    }
+    if (typeof entry.enabled !== "boolean") {
+      return { error: `Informe se ${def.label} fica ligada ou desligada.` };
+    }
+    settings.push({ id: def.id, fee: round2(fee), enabled: entry.enabled });
+  }
+  if (settings.length !== DELIVERY_OPTION_DEFS.length) {
+    return { error: "Envie a configuração completa das opções de entrega." };
+  }
+  if (!settings.some(s => s.enabled)) {
+    return { error: "Deixe pelo menos uma opção de entrega ligada." };
+  }
+  // Ordem fixa das definições, independente da ordem enviada.
+  settings.sort(
+    (a, b) =>
+      DELIVERY_OPTION_DEFS.findIndex(d => d.id === a.id) -
+      DELIVERY_OPTION_DEFS.findIndex(d => d.id === b.id)
+  );
+  return { settings };
+}
+
+const DELIVERY_OPTIONS_KEY = "delivery_options";
+
+async function readDeliverySettings(): Promise<{
+  options: ResolvedDeliveryOption[];
+  available: boolean;
+}> {
+  if (!supabaseAdmin) {
+    return { options: resolveDeliveryOptions(DEFAULT_DELIVERY_SETTINGS), available: false };
+  }
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("store_settings")
+      .select("value")
+      .eq("key", DELIVERY_OPTIONS_KEY)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) {
+      return { options: resolveDeliveryOptions(DEFAULT_DELIVERY_SETTINGS), available: true };
+    }
+    const parsed = parseDeliverySettings(
+      isRecord(data.value) ? data.value.options : data.value
+    );
+    if ("error" in parsed) {
+      console.error("store_settings.delivery_options inválido:", parsed.error);
+      return { options: resolveDeliveryOptions(DEFAULT_DELIVERY_SETTINGS), available: true };
+    }
+    return { options: resolveDeliveryOptions(parsed.settings), available: true };
+  } catch (err) {
+    if (!isMissingStoreSettingsTable(err)) {
+      console.error("Erro ao ler store_settings.delivery_options:", err);
+    }
+    return { options: resolveDeliveryOptions(DEFAULT_DELIVERY_SETTINGS), available: false };
+  }
+}
+
+function deliveryOptionsPayload(options: ResolvedDeliveryOption[], onlyEnabled: boolean) {
+  return options
+    .filter(o => !onlyEnabled || o.enabled)
+    .map(o => ({
+      id: o.id,
+      label: o.label,
+      desc: o.desc,
+      fee: o.fee,
+      enabled: o.enabled,
+      requiresAddress: o.requiresAddress,
+    }));
+}
 
 const nowStamp = () =>
   new Date().toISOString().replace("T", " ").substring(0, 16);
@@ -378,7 +520,7 @@ app.get("/api/health", (_req, res) => {
 // ---------------------------------------------------------------------------
 // PRODUTOS — GET público; escrita só admin
 // ---------------------------------------------------------------------------
-app.get("/api/products", async (_req, res) => {
+app.get("/api/products", rateLimit(120, "products"), async (_req, res) => {
   try {
     // Só o banco: tabela vazia/sem Supabase = lista vazia honesta.
     const products = await db.getProducts();
@@ -488,7 +630,7 @@ function parseProductFields(
   return { fields };
 }
 
-app.post("/api/products", ...managerOnly, async (req, res) => {
+app.post("/api/products", rateLimit(30, "admin-products"), ...managerOnly, async (req, res) => {
   const parsed = parseProductFields(req.body, false);
   if ("error" in parsed) return res.status(400).json({ error: parsed.error });
   const newProduct: Product = {
@@ -530,7 +672,7 @@ app.post("/api/products", ...managerOnly, async (req, res) => {
   }
 });
 
-app.put("/api/products/:id", ...managerOnly, async (req, res) => {
+app.put("/api/products/:id", rateLimit(60, "admin-products"), ...managerOnly, async (req, res) => {
   const parsed = parseProductFields(req.body, true);
   if ("error" in parsed) return res.status(400).json({ error: parsed.error });
   try {
@@ -549,7 +691,7 @@ app.put("/api/products/:id", ...managerOnly, async (req, res) => {
   }
 });
 
-app.delete("/api/products/:id", ...managerOnly, async (req, res) => {
+app.delete("/api/products/:id", rateLimit(30, "admin-products"), ...managerOnly, async (req, res) => {
   try {
     const { data, error } = await supabaseAdmin!
       .from("products")
@@ -675,11 +817,16 @@ const DEFAULT_SHIPPING_BANNER: ShippingBannerSettings = {
 const fmtBRLServer = (v: number) =>
   v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
-function shippingBannerPayload(settings: ShippingBannerSettings) {
+function shippingBannerPayload(
+  settings: ShippingBannerSettings,
+  deliveryOptions: ResolvedDeliveryOption[] = resolveDeliveryOptions(DEFAULT_DELIVERY_SETTINGS)
+) {
+  const feeOf = (id: DeliveryOptionId) =>
+    deliveryOptions.find(o => o.id === id)?.fee ?? 0;
   const shipping = {
-    pickup: SHIPPING_BY_DELIVERY["Retirada na Loja"],
-    localDelivery: SHIPPING_BY_DELIVERY["Entrega Local"],
-    carrier: SHIPPING_BY_DELIVERY["Transportadora"],
+    pickup: feeOf("retirada"),
+    localDelivery: feeOf("entrega_local"),
+    carrier: feeOf("transportadora"),
   };
   return {
     ...settings,
@@ -943,29 +1090,34 @@ async function readPrinterSettings(): Promise<{ settings: PrinterSettings; avail
 // Público: só o que é exibido (faixa desligada = text null; WhatsApp
 // removido = whatsappNumber null e o botão/link some da loja).
 app.get("/api/store-settings", rateLimit(60, "store-settings"), async (_req, res) => {
-  const [{ settings, available }, whatsapp] = await Promise.all([
+  const [{ settings, available }, whatsapp, delivery] = await Promise.all([
     readShippingBanner(),
     readWhatsappNumber(),
+    readDeliverySettings(),
   ]);
   return res.json({
-    shippingBanner: shippingBannerPayload(settings),
+    shippingBanner: shippingBannerPayload(settings, delivery.options),
+    // Cliente só enxerga opção ligada, com a taxa que será cobrada.
+    deliveryOptions: deliveryOptionsPayload(delivery.options, true),
     ...whatsappPayload(whatsapp),
-    available: available && whatsapp.available,
+    available: available && whatsapp.available && delivery.available,
   });
 });
 
 // Admin: configuração completa para o painel de Configurações da loja.
 app.get("/api/admin/store-settings", ...staffOnly, rateLimit(60, "admin-store-settings"), async (_req, res) => {
-  const [{ settings, available }, whatsapp, printer] = await Promise.all([
+  const [{ settings, available }, whatsapp, printer, delivery] = await Promise.all([
     readShippingBanner(),
     readWhatsappNumber(),
     readPrinterSettings(),
+    readDeliverySettings(),
   ]);
   return res.json({
-    shippingBanner: shippingBannerPayload(settings),
+    shippingBanner: shippingBannerPayload(settings, delivery.options),
+    deliveryOptions: deliveryOptionsPayload(delivery.options, false),
     ...whatsappPayload(whatsapp),
     printerSettings: printer.settings,
-    available: available && whatsapp.available && printer.available,
+    available: available && whatsapp.available && printer.available && delivery.available,
   });
 });
 
@@ -974,7 +1126,8 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
   const hasBanner = body.shippingBanner !== undefined || body.enabled !== undefined;
   const hasWhatsapp = body.whatsappNumber !== undefined;
   const hasPrinter = body.printerSettings !== undefined;
-  if (!hasBanner && !hasWhatsapp && !hasPrinter) {
+  const hasDelivery = body.deliveryOptions !== undefined;
+  if (!hasBanner && !hasWhatsapp && !hasPrinter && !hasDelivery) {
     return res.status(400).json({ error: "Nada para salvar nas configurações da loja." });
   }
   const parsedBanner = hasBanner
@@ -992,6 +1145,10 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
   const parsedPrinter = hasPrinter ? parsePrinterSettings(body.printerSettings) : null;
   if (parsedPrinter && "error" in parsedPrinter) {
     return res.status(400).json({ error: parsedPrinter.error });
+  }
+  const parsedDelivery = hasDelivery ? parseDeliverySettings(body.deliveryOptions) : null;
+  if (parsedDelivery && "error" in parsedDelivery) {
+    return res.status(400).json({ error: parsedDelivery.error });
   }
   try {
     const now = new Date().toISOString();
@@ -1020,17 +1177,27 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
         updated_by: req.authUser!.id,
       });
     }
+    if (parsedDelivery && "settings" in parsedDelivery) {
+      rows.push({
+        key: DELIVERY_OPTIONS_KEY,
+        value: { options: parsedDelivery.settings },
+        updated_at: now,
+        updated_by: req.authUser!.id,
+      });
+    }
     const { error } = await supabaseAdmin!
       .from("store_settings")
       .upsert(rows, { onConflict: "key" });
     if (error) throw error;
-    const [{ settings }, whatsapp, printer] = await Promise.all([
+    const [{ settings }, whatsapp, printer, delivery] = await Promise.all([
       readShippingBanner(),
       readWhatsappNumber(),
       readPrinterSettings(),
+      readDeliverySettings(),
     ]);
     return res.json({
-      shippingBanner: shippingBannerPayload(settings),
+      shippingBanner: shippingBannerPayload(settings, delivery.options),
+      deliveryOptions: deliveryOptionsPayload(delivery.options, false),
       ...whatsappPayload(whatsapp),
       printerSettings: printer.settings,
       available: true,
@@ -1392,7 +1559,7 @@ async function fetchOrderById(id: string): Promise<any | null> {
   return data;
 }
 
-app.get("/api/orders", ...authenticated, async (req, res) => {
+app.get("/api/orders", rateLimit(120, "orders-list"), ...authenticated, async (req, res) => {
   try {
     // Paginado e leve: padrão 200 mais recentes (polling do admin a cada
     // 20s), teto de 500 por página. Sem comprovante/QR base64/CPF na lista.
@@ -1433,7 +1600,7 @@ app.get("/api/orders", ...authenticated, async (req, res) => {
 
 // Detalhe completo de UM pedido (comprovante e CPF inclusos): equipe ou
 // o próprio cliente dono do pedido.
-app.get("/api/orders/:id", ...authenticated, async (req, res) => {
+app.get("/api/orders/:id", rateLimit(120, "order-detail"), ...authenticated, async (req, res) => {
   try {
     const existing = await fetchOrderById(req.params.id);
     if (!existing) {
@@ -1480,8 +1647,17 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
         error: "Forma de pagamento inválida. Use PIX ou pagar na entrega.",
       });
     }
-    if (!deliveryOption || !(deliveryOption in SHIPPING_BY_DELIVERY)) {
+    // Opção e taxa vêm da configuração do servidor: o cliente só escolhe
+    // entre as opções ligadas; qualquer taxa enviada por ele é ignorada.
+    const { options: deliveryOptions } = await readDeliverySettings();
+    const delivery = findDeliveryOption(deliveryOptions, deliveryOption);
+    if (!delivery) {
       return res.status(400).json({ error: "Opção de entrega inválida." });
+    }
+    if (!delivery.enabled) {
+      return res.status(400).json({
+        error: `A opção ${delivery.label} está indisponível no momento. Escolha outra forma de entrega.`,
+      });
     }
     // PIX sem Mercado Pago configurado: recusar ANTES de criar o pedido
     // (nada de QR fictício). O cliente pode escolher pagar na entrega.
@@ -1497,8 +1673,7 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
         code: "PIX_UNAVAILABLE",
       });
     }
-    const isPickup =
-      deliveryOption === "Retirada na Loja" || deliveryOption === "Retirada";
+    const isPickup = !delivery.requiresAddress;
     if (!isPickup && !isRecord(addressRaw)) {
       return res.status(400).json({ error: "Endereço de entrega inválido." });
     }
@@ -1522,6 +1697,7 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
     const orderNote = cleanString(body.note ?? body.observacao, 500) || "";
     const address = {
       origin: "site" as const,
+      deliveryOptionId: delivery.id,
       cpfOnInvoice: cpfParsed.cpfOnInvoice,
       ...(cpfParsed.cpf ? { cpf: cpfParsed.cpf } : {}),
       ...(customerName ? { customerName } : {}),
@@ -1540,9 +1716,9 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
       zipCode: cleanString(addrIn.zipCode ?? addrIn.zip_code, 20),
     };
     if (isPickup) {
-      // Retirada na loja NÃO exige endereço: ignora qualquer endereço
+      // Retirada/Balcão NÃO exigem endereço: ignora qualquer endereço
       // salvo incompleto que tenha vindo junto e normaliza o registro.
-      address.street = "Retirada na Loja";
+      address.street = delivery.label;
       address.number = "";
       address.complement = undefined;
       address.neighborhood = undefined;
@@ -1626,25 +1802,52 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
         p_order_id: orderId,
         p_items: rpcItems,
         p_payment_method: paymentMethod,
-        p_delivery_option: deliveryOption,
+        p_delivery_option: delivery.label,
         p_address: address,
         p_coupon_code: couponCode,
         p_use_cashback: useCashback,
         p_tracking_code: `CAP-${crypto.randomBytes(4).toString("hex").toUpperCase()}`,
         p_idempotency_key: idempotencyKey,
+        // Taxa configurada pelo admin, validada aqui no servidor. A RPC
+        // só é executável pela service_role, então o cliente não a altera.
+        p_shipping_cost: delivery.fee,
       };
       let { data, error } = await supabaseAdmin!.rpc(
         "create_order_transaction",
         rpcArgs
       );
       if (error && isMissingDbObject(error)) {
-        // CORRECOES_MEDIAS.sql ainda não executado: RPC antiga (sem a
-        // chave). O pedido funciona como antes até o SQL rodar.
-        const { p_idempotency_key: _ignored, ...legacyArgs } = rpcArgs;
+        // ENTREGA_CANCELAMENTO.sql ainda não executado: RPC anterior não
+        // conhece p_shipping_cost. Só degrada se a opção/taxa forem as
+        // antigas (retirada 0, entrega local 10, transportadora 19,90);
+        // opção nova ou taxa alterada exige o SQL — erro honesto, sem
+        // cobrar valor diferente do exibido.
+        const legacyFee =
+          delivery.id === "retirada" ? 0
+          : delivery.id === "entrega_local" ? 10
+          : delivery.id === "transportadora" ? 19.9
+          : null;
+        if (legacyFee === null || legacyFee !== delivery.fee) {
+          return res.status(503).json({
+            error:
+              "Esta opção de entrega ainda não foi ativada no banco. Escolha Retirada, Entrega Local ou Transportadora, ou fale com a loja.",
+            code: "DELIVERY_SQL_PENDING",
+          });
+        }
+        const { p_shipping_cost: _fee, ...withoutFee } = rpcArgs;
         ({ data, error } = await supabaseAdmin!.rpc(
           "create_order_transaction",
-          legacyArgs
+          withoutFee
         ));
+        if (error && isMissingDbObject(error)) {
+          // CORRECOES_MEDIAS.sql também não executado: RPC ainda mais
+          // antiga (sem a chave de idempotência).
+          const { p_idempotency_key: _ignored, ...legacyArgs } = withoutFee;
+          ({ data, error } = await supabaseAdmin!.rpc(
+            "create_order_transaction",
+            legacyArgs
+          ));
+        }
       }
       if (!error) {
         rpcResult = data;
@@ -1850,15 +2053,34 @@ app.post(
     try {
       const body = isRecord(req.body) ? req.body : {};
       const channelRaw = String(body.channel ?? body.tipo ?? "").toLowerCase();
-      const isDelivery =
-        channelRaw === "delivery" || channelRaw === "entrega" ||
-        body.deliveryOption === "Entrega";
-      const isPickup =
-        channelRaw === "balcao" || channelRaw === "balcão" ||
-        channelRaw === "retirada" || body.deliveryOption === "Retirada na Loja";
-      if (!isDelivery && !isPickup) {
+      // Opção de entrega escolhida no PDV (id ou rótulo). Sem ela, o
+      // canal antigo decide: balcão = Balcão, delivery = Entrega Local.
+      const { options: deliveryOptions } = await readDeliverySettings();
+      const requestedDelivery =
+        body.deliveryOption ?? body.delivery_option ?? body.deliveryOptionId;
+      const delivery = requestedDelivery !== undefined
+        ? findDeliveryOption(deliveryOptions, requestedDelivery)
+        : findDeliveryOption(
+            deliveryOptions,
+            channelRaw === "delivery" || channelRaw === "entrega" ? "entrega_local" : "balcao"
+          );
+      if (!delivery) {
         return res.status(400).json({
-          error: "Informe o tipo do pedido: balcão ou delivery.",
+          error: "Opção de entrega inválida. Escolha Balcão, Retirada, Entrega Local, Mercado Livre, Shopee, Expresso ou Transportadora.",
+        });
+      }
+      if (!delivery.enabled) {
+        return res.status(400).json({
+          error: `A opção ${delivery.label} está desligada nas Configurações da loja.`,
+        });
+      }
+      const isDelivery = delivery.requiresAddress;
+      const isPickup = !isDelivery;
+      // Balcão/retirada finalizado na hora: pago + entregue ao cadastrar.
+      const completeNow = body.completeNow === true || body.finalizarAgora === true;
+      if (completeNow && isDelivery) {
+        return res.status(400).json({
+          error: "Finalizar na hora só vale para Balcão ou Retirada na Loja.",
         });
       }
 
@@ -1879,6 +2101,7 @@ app.post(
         });
       }
       const paid =
+        completeNow ||
         body.paid === true || body.pago === true || body.pagoSimNao === true;
       const cpfParsed = parseCpfOnInvoice(body);
       if (!cpfParsed.ok) {
@@ -1905,6 +2128,7 @@ app.post(
         customerPhone,
         note,
         channel: isDelivery ? "delivery" : "balcao",
+        deliveryOptionId: delivery.id,
         manual: true,
         origin: "loja" as const,
         cpfOnInvoice: cpfParsed.cpfOnInvoice,
@@ -1914,8 +2138,17 @@ app.post(
       };
       if (isDelivery && (!address.street || !address.city)) {
         return res.status(400).json({
-          error: "Pedido delivery precisa de rua e cidade do cliente.",
+          error: `Pedido ${delivery.label} precisa de rua e cidade do cliente.`,
         });
+      }
+      if (isPickup) {
+        // Balcão/retirada não guardam endereço de entrega.
+        address.street = delivery.label;
+        address.number = "";
+        address.neighborhood = "";
+        address.city = "";
+        address.state = "";
+        address.zipCode = "";
       }
 
       const itemsRaw = body.items;
@@ -2074,20 +2307,22 @@ app.post(
           customer_id: null,
           date: stamp,
           items: itemsSnapshot,
-          total: subtotal,
-          status: "Preparando",
+          total: round2(subtotal + delivery.fee),
+          status: completeNow ? "Entregue" : "Preparando",
           payment_method: paymentMethod,
-          delivery_option: isDelivery ? "Entrega" : "Retirada na Loja",
+          delivery_option: delivery.label,
           address,
           tracking_code: `CAP-${crypto.randomBytes(4).toString("hex").toUpperCase()}`,
           status_history: [{
-            status: "Preparando",
+            status: completeNow ? "Entregue" : "Preparando",
             date: stamp,
-            description: "Pedido cadastrado manualmente no PDV.",
+            description: completeNow
+              ? `Pedido de ${delivery.label.toLowerCase()} cadastrado, pago e entregue no balcão.`
+              : `Pedido cadastrado manualmente no PDV (${delivery.label}).`,
           }],
           pix_confirmed: paid && paymentMethod === "PIX",
           subtotal,
-          shipping_cost: 0,
+          shipping_cost: delivery.fee,
           coupon_discount: 0,
           cashback_used: 0,
           cashback_earned: 0,
@@ -2144,13 +2379,22 @@ app.post(
   }
 );
 
-// Mesmos valores do CHECK de orders.status no SUPABASE_SETUP.sql.
+// Mesmos valores do CHECK de orders.status (ENTREGA_CANCELAMENTO.sql
+// acrescenta 'Cancelado'). Cancelar NÃO passa por esta rota: tem rota
+// própria, só gerente/admin, com motivo e estorno.
 const ORDER_STATUSES = [
   "Pendente",
   "Preparando",
   "Enviado",
   "Entregue",
 ] as const;
+
+const STATUS_ORDER: Record<string, number> = {
+  Pendente: 0,
+  Preparando: 1,
+  Enviado: 2,
+  Entregue: 3,
+};
 
 async function updateOrderStatusHandler(req: Request, res: Response) {
   const status = cleanString(req.body?.status, 30);
@@ -2159,12 +2403,28 @@ async function updateOrderStatusHandler(req: Request, res: Response) {
       ? req.body.description.slice(0, 500)
       : undefined;
   if (!status || !(ORDER_STATUSES as readonly string[]).includes(status)) {
-    return res.status(400).json({ error: "Status inválido." });
+    return res.status(400).json({
+      error: "Status inválido. Para cancelar, use o botão Cancelar (gerente ou administrador).",
+    });
   }
   try {
     const existing = await fetchOrderById(req.params.id);
     if (!existing) {
       return res.status(404).json({ error: "Pedido não encontrado." });
+    }
+    if (existing.status === "Cancelado" || existing.reversed_at) {
+      return res.status(409).json({
+        error: "Pedido cancelado não muda de status.",
+      });
+    }
+    // Fluxo só anda para frente (pode pular etapa, ex.: balcão conclui
+    // direto). Voltar status é correção do administrador/coordenador.
+    const from = STATUS_ORDER[existing.status] ?? 0;
+    const to = STATUS_ORDER[status];
+    if (to < from && req.staffRole !== "admin") {
+      return res.status(403).json({
+        error: "Voltar o status de um pedido é só para o administrador/coordenador da loja.",
+      });
     }
     const updatedHistory = [
       ...(Array.isArray(existing.status_history) ? existing.status_history : []),
@@ -2201,9 +2461,113 @@ async function updateOrderStatusHandler(req: Request, res: Response) {
   }
 }
 
-// PUT (rota atual do front) e PATCH (semântica pedida) — só admin.
-app.put("/api/orders/:id/status", ...staffOnly, updateOrderStatusHandler);
-app.patch("/api/orders/:id/status", ...staffOnly, updateOrderStatusHandler);
+// PUT (rota atual do front) e PATCH (semântica pedida) — equipe.
+app.put("/api/orders/:id/status", rateLimit(60, "order-status"), ...staffOnly, updateOrderStatusHandler);
+app.patch("/api/orders/:id/status", rateLimit(60, "order-status"), ...staffOnly, updateOrderStatusHandler);
+
+// ---------------------------------------------------------------------------
+// CANCELAMENTO — só gerente e administrador/coordenador (atendente não).
+// Motivo obrigatório; estorno de estoque/cashback/cupom pela RPC
+// cancel_order_transaction (idempotente). Pedido já Entregue só o
+// administrador cancela. Cancelado não conta como venda no faturamento.
+// ---------------------------------------------------------------------------
+app.post(
+  "/api/orders/:id/cancel",
+  rateLimit(30, "cancel-order"),
+  ...managerOnly,
+  async (req, res) => {
+    const reason = cleanString(req.body?.reason ?? req.body?.motivo, 500);
+    if (!reason || reason.length < 3) {
+      return res.status(400).json({
+        error: "Informe o motivo do cancelamento (mínimo 3 caracteres).",
+      });
+    }
+    try {
+      const existing = await fetchOrderById(req.params.id);
+      if (!existing) {
+        return res.status(404).json({ error: "Pedido não encontrado." });
+      }
+      if (existing.status === "Cancelado" || existing.reversed_at) {
+        return res.status(409).json({ error: "Este pedido já está cancelado." });
+      }
+      if (existing.status === "Entregue" && req.staffRole !== "admin") {
+        return res.status(403).json({
+          error: "Pedido já entregue só pode ser cancelado pelo administrador/coordenador da loja.",
+        });
+      }
+      const actorName = req.staffName || "Equipe da loja";
+      const actorRole = req.staffRole || "gerente";
+      const { data, error } = await supabaseAdmin!.rpc(
+        "cancel_order_transaction",
+        {
+          p_order_id: req.params.id,
+          p_reason: reason,
+          p_actor_name: actorName,
+          p_actor_role: actorRole,
+        }
+      );
+      if (!error && data) {
+        return res.json(mapOrderRow(data));
+      }
+      if (error && !isMissingDbObject(error)) {
+        if (String(error.message || "").startsWith("ORDER:")) {
+          return res.status(409).json({
+            error: String(error.message).replace(/^ORDER:\s*/, ""),
+          });
+        }
+        throw error;
+      }
+      // ENTREGA_CANCELAMENTO.sql ainda não executado: tenta o caminho
+      // antigo (status Cancelado + reversão existente). Se o CHECK do
+      // banco ainda não aceita 'Cancelado', nada muda e avisa o SQL.
+      const stamp = saoPauloStamp();
+      const address = {
+        ...(isRecord(existing.address) ? existing.address : {}),
+        cancelReason: reason,
+        cancelledByName: actorName,
+        cancelledByRole: actorRole,
+        cancelledAt: new Date().toISOString(),
+      };
+      const history = [
+        ...(Array.isArray(existing.status_history) ? existing.status_history : []),
+        {
+          status: "Cancelado",
+          date: stamp,
+          description: `Pedido cancelado por ${actorName} (${actorRole}). Motivo: ${reason}`,
+        },
+      ];
+      const { data: updated, error: updateError } = await supabaseAdmin!
+        .from("orders")
+        .update({ status: "Cancelado", address, status_history: history })
+        .eq("id", req.params.id)
+        .select()
+        .single();
+      if (updateError) {
+        return res.status(503).json({
+          error:
+            "Cancelamento ainda não ativado no banco: execute ENTREGA_CANCELAMENTO.sql no SQL Editor do Supabase.",
+          code: "CANCEL_SQL_PENDING",
+        });
+      }
+      const { data: reversed, error: reverseError } = await supabaseAdmin!.rpc(
+        "reverse_order_transaction",
+        {
+          p_order_id: req.params.id,
+          p_payment_status: "cancelled",
+          p_reason: `Pedido cancelado por ${actorName}. Motivo: ${reason}`,
+        }
+      );
+      if (reverseError) {
+        console.error("Erro ao estornar pedido cancelado:", reverseError);
+        return res.json(mapOrderRow(updated));
+      }
+      return res.json(mapOrderRow(reversed || updated));
+    } catch (error) {
+      console.error("Erro ao cancelar pedido:", error);
+      return res.status(500).json({ error: "Erro ao cancelar o pedido." });
+    }
+  }
+);
 
 // Comprovante PIX: dono do pedido ou admin, com limite de frequência
 // (imagem grande não pode virar enxurrada) e sem desconfirmar pago.
@@ -2230,6 +2594,11 @@ app.put(
       return res
         .status(403)
         .json({ error: "Você só pode enviar comprovante dos seus pedidos." });
+    }
+    if (existing.status === "Cancelado" || existing.reversed_at) {
+      return res.status(409).json({
+        error: "Pedido cancelado não recebe comprovante.",
+      });
     }
     if (
       existing.pix_confirmed ||
@@ -2289,8 +2658,8 @@ async function confirmPixHandler(req: Request, res: Response) {
 }
 
 // Confirmar PIX: só admin (PUT atual do front + PATCH).
-app.put("/api/orders/:id/confirm-pix", ...staffOnly, confirmPixHandler);
-app.patch("/api/orders/:id/confirm-pix", ...staffOnly, confirmPixHandler);
+app.put("/api/orders/:id/confirm-pix", rateLimit(30, "confirm-pix"), ...staffOnly, confirmPixHandler);
+app.patch("/api/orders/:id/confirm-pix", rateLimit(30, "confirm-pix"), ...staffOnly, confirmPixHandler);
 
 
 // ---------------------------------------------------------------------------

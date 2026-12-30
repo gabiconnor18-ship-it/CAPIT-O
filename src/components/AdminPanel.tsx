@@ -9,7 +9,8 @@ import {
   clientAdminChatReply, clientAdminChatMarkRead,
   clientAdminGetStoreSettings, clientAdminUpdateStoreSettings,
 } from '../supabase';
-import { Product, Order, CATEGORIES, DEFAULT_PRINTER_SETTINGS } from '../types';
+import { Product, Order, CATEGORIES, DEFAULT_PRINTER_SETTINGS, DEFAULT_DELIVERY_OPTIONS } from '../types';
+import type { DeliveryOption } from '../types';
 import type { PrinterSettings } from '../types';
 import {
   Home, MonitorSmartphone, History, CircleDollarSign, FileBarChart, Wallet,
@@ -54,7 +55,7 @@ const PERIODS: { id: PeriodId; label: string }[] = [
   { id: 'all', label: 'Tudo' },
 ];
 
-const STATUSES = ['Pendente', 'Preparando', 'Enviado', 'Entregue'] as const;
+const STATUSES = ['Pendente', 'Preparando', 'Enviado', 'Entregue', 'Cancelado'] as const;
 
 /** Rótulos do quadro PDV para os status reais da loja. */
 const STATUS_LABEL: Record<Order['status'], string> = {
@@ -62,7 +63,11 @@ const STATUS_LABEL: Record<Order['status'], string> = {
   Preparando: 'Preparando',
   Enviado: 'Saiu para entregar',
   Entregue: 'Concluído',
+  Cancelado: 'Cancelado',
 };
+
+/** Cancelado não é venda: fora de faturamento, ranking e financeiro. */
+const isSale = (o: Order) => o.status !== 'Cancelado';
 
 const NEXT_STATUS: Partial<Record<Order['status'], { status: Order['status']; label: string }>> = {
   Pendente: { status: 'Preparando', label: '▶ Preparando' },
@@ -197,6 +202,21 @@ const customerName = (o: Order) => o.address?.customerName || '';
 const customerPhone = (o: Order) => o.address?.customerPhone || '';
 const isPickup = (o: Order) => /retirada|balc/i.test(o.deliveryOption || '');
 const channelLabel = (o: Order) => o.deliveryOption || 'Loja online';
+const deliveryIcon = (o: Order) => {
+  const label = (o.deliveryOption || '').toLowerCase();
+  if (label.includes('mercado livre')) return '🟡';
+  if (label.includes('shopee')) return '🟠';
+  if (label.includes('expresso')) return '⚡';
+  if (label.includes('transportadora')) return '🚚';
+  if (label.includes('entrega local') || label === 'entrega') return '🛵';
+  if (label.includes('balc')) return '🏪';
+  return '📦';
+};
+const DeliveryBadge: React.FC<{ order: Order }> = ({ order }) => (
+  <span className="bg-[#0B3D91] text-white text-[9px] font-black px-1.5 py-0.5 rounded uppercase">
+    {deliveryIcon(order)} {channelLabel(order)}
+  </span>
+);
 
 /** Origem do pedido: site (checkout do cliente) x direto da loja (PDV).
  *  Pedidos novos gravam address.origin; antigos são inferidos dos dados
@@ -241,7 +261,7 @@ interface MenuGroup { title?: string; items: MenuItem[]; }
 
 export const AdminPanel: React.FC<{ userEmail?: string; userName?: string; staffRole?: StaffRole; onLogout?: () => void }> = ({ userEmail, userName, staffRole: staffRoleProp = 'admin', onLogout }) => {
   const staffRole = staffRoleProp as StaffRole;
-  const { products, addProduct, updateProduct, deleteProduct, orders, refreshOrders, loadOrderDetail, addManualOrder, confirmPixPayment, updateOrderStatus, coupons, addCoupon, toggleCouponStatus, deleteCoupon } = useApp();
+  const { products, addProduct, updateProduct, deleteProduct, orders, refreshOrders, loadOrderDetail, addManualOrder, confirmPixPayment, updateOrderStatus, cancelOrder, deliveryOptions, coupons, addCoupon, toggleCouponStatus, deleteCoupon } = useApp();
   const [module, setModule] = useState<ModuleId>('home');
   const [period, setPeriod] = useState<PeriodId>('today');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -380,7 +400,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; userName?: string; staff
     return () => { cancelled = true; clearInterval(timer); };
   }, []);
 
-  const periodOrders = useMemo(() => filterByPeriod(orders, period), [orders, period]);
+  const periodOrders = useMemo(() => filterByPeriod(orders, period).filter(isSale), [orders, period]);
   const soldRows = useMemo(() => aggregateSold(periodOrders), [periodOrders]);
 
   const stats = useMemo(() => {
@@ -557,12 +577,13 @@ export const AdminPanel: React.FC<{ userEmail?: string; userName?: string; staff
               onGoCatalog={() => go('catalog')}
               addManualOrder={addManualOrder}
               confirmPixPayment={confirmPixPayment} updateOrderStatus={updateOrderStatus}
+              cancelOrder={cancelOrder} staffRole={staffRole} deliveryOptions={deliveryOptions}
               printerSettings={printerSettings}
               onPrintOrder={(order) => { markPrinted(String(order.id)); printOrder(order); }}
             />
           )}
           {module === 'history' && (
-            <HistoryModule orders={orders} period={period} setPeriod={setPeriod} stats={stats} onPrintOrder={printOrder} />
+            <HistoryModule orders={orders} period={period} setPeriod={setPeriod} stats={stats} onPrintOrder={printOrder} cancelOrder={cancelOrder} staffRole={staffRole} />
           )}
           {module === 'billing' && (
             <DashboardModule orders={periodOrders} stats={stats} />
@@ -740,8 +761,12 @@ function PrintCouponArea({ order, settings }: { order: Order | null; settings: P
       {customerName(o) && <div>Cliente: <strong>{customerName(o)}</strong></div>}
       {customerPhone(o) && <div>Telefone/WhatsApp: {customerPhone(o)}</div>}
       {fullAddress && !isPickup(o) && <div>Endereço: <strong>{fullAddress}</strong></div>}
-      {isPickup(o) && <div>Entrega: <strong>RETIRADA NO BALCÃO</strong></div>}
-      {!isPickup(o) && <div>Entrega: <strong>{(o.deliveryOption || 'DELIVERY').toUpperCase()}</strong></div>}
+      <div>Entrega: <strong>{deliveryIcon(o)} {(o.deliveryOption || 'DELIVERY').toUpperCase()}</strong>{o.shippingCost ? ` — frete ${fmtBRL(o.shippingCost)}` : ''}</div>
+      {o.status === 'Cancelado' && (
+        <div style={{ fontWeight: 900, border: '2px solid #000', padding: '1.5mm', margin: '2mm 0', textAlign: 'center' }}>
+          ❌ PEDIDO CANCELADO{o.address?.cancelReason ? ` — ${o.address.cancelReason}` : ''}
+        </div>
+      )}
     </>
   );
   const coupon = (copy: number) => (
@@ -790,7 +815,7 @@ function PrintCouponArea({ order, settings }: { order: Order | null; settings: P
     <div key={`comanda-${copy}`} className="print-coupon" style={{ width, fontSize: fontSize + 1, fontFamily: "'Courier New', monospace", color: '#000', lineHeight: 1.5, padding: '2mm' }}>
       {settings.showStoreName && center('CAPITÃO EMBALAGENS', fontSize + 2, 900)}
       {center(order ? orderNumber(o) : 'TESTE', fontSize + 12, 900)}
-      {center(`COMANDA — ${isPickup(o) ? 'BALCÃO / RETIRADA' : 'DELIVERY'}`, fontSize + 3, 900)}
+      {center(`COMANDA — ${(o.deliveryOption || 'DELIVERY').toUpperCase()}`, fontSize + 3, 900)}
       {originBanner()}
       <div>Data/hora: {o.date}</div>
       <div>Status: {o.status === 'Enviado' ? 'Saiu para entregar' : o.status}</div>
@@ -838,7 +863,7 @@ function PrintCouponArea({ order, settings }: { order: Order | null; settings: P
   );
 }
 
-function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPixPayment, updateOrderStatus, onGoCatalog, printerSettings, onPrintOrder }: {
+function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPixPayment, updateOrderStatus, cancelOrder, staffRole, deliveryOptions, onGoCatalog, printerSettings, onPrintOrder }: {
   orders: Order[];
   products: Product[];
   onGoCatalog: () => void;
@@ -846,6 +871,9 @@ function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPix
   addManualOrder: (payload: ManualOrderPayload) => Promise<Order>;
   confirmPixPayment: (id: string) => Promise<void>;
   updateOrderStatus: (id: string, status: Order['status']) => Promise<void>;
+  cancelOrder: (id: string, reason: string) => Promise<void>;
+  staffRole: StaffRole;
+  deliveryOptions: DeliveryOption[];
   printerSettings: PrinterSettings;
   onPrintOrder: (order: Order) => void;
 }) {
@@ -878,8 +906,10 @@ function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPix
     setFormChannel(null);
     setSearch('');
     setPdvTab('preparando');
-    setOpenId(order.id);
-    setSuccess(`Pedido ${orderNumber(order)} cadastrado e já está em Preparando.`);
+    setOpenId(order.status === 'Entregue' ? null : order.id);
+    setSuccess(order.status === 'Entregue'
+      ? `Pedido ${orderNumber(order)} de balcão finalizado: pago e entregue. ✔`
+      : `Pedido ${orderNumber(order)} cadastrado e já está em Preparando.`);
     if (printerSettings.autoPrintComandas || printerSettings.autoPrintManualOrder) onPrintOrder(order);
   };
 
@@ -999,6 +1029,8 @@ function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPix
                 onToggle={() => setOpenId(openId === order.id ? null : order.id)}
                 confirmPixPayment={confirmPixPayment}
                 updateOrderStatus={updateOrderStatus}
+                cancelOrder={cancelOrder}
+                staffRole={staffRole}
                 onPrintOrder={onPrintOrder}
               />
             ))}
@@ -1009,6 +1041,7 @@ function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPix
       {formChannel && (
         <NewOrderForm
           initialChannel={formChannel}
+          deliveryOptions={deliveryOptions}
           products={products}
           onGoCatalog={() => { setFormChannel(null); onGoCatalog(); }}
           addManualOrder={addManualOrder}
@@ -1026,8 +1059,9 @@ const MANUAL_PAYMENTS = ['Dinheiro', 'PIX', 'Cartão', 'Pagar na entrega'] as co
 const productUnitPrice = (p: Product) =>
   p.promoPrice && p.promoPrice > 0 && p.promoPrice < p.price ? p.promoPrice : p.price;
 
-function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCreated, onGoCatalog }: {
+function NewOrderForm({ initialChannel, deliveryOptions, products, addManualOrder, onClose, onCreated, onGoCatalog }: {
   initialChannel: 'balcao' | 'delivery';
+  deliveryOptions: DeliveryOption[];
   products: Product[];
   onGoCatalog: () => void;
   addManualOrder: (payload: ManualOrderPayload) => Promise<Order>;
@@ -1035,6 +1069,19 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
   onCreated: (order: Order) => void;
 }) {
   const [channel, setChannel] = useState<'balcao' | 'delivery'>(initialChannel);
+  const [deliveryOptionId, setDeliveryOptionId] = useState<string>(
+    initialChannel === 'delivery' ? 'entrega_local' : 'balcao'
+  );
+  const [completeNow, setCompleteNow] = useState(false);
+  const chosenDelivery =
+    deliveryOptions.find(o => o.id === deliveryOptionId) ||
+    DEFAULT_DELIVERY_OPTIONS.find(o => o.id === deliveryOptionId) ||
+    DEFAULT_DELIVERY_OPTIONS[1];
+  const chooseChannel = (next: 'balcao' | 'delivery') => {
+    setChannel(next);
+    setDeliveryOptionId(next === 'delivery' ? 'entrega_local' : 'balcao');
+    if (next === 'delivery') setCompleteNow(false);
+  };
   const [customerNameInput, setCustomerNameInput] = useState('');
   const [customerPhoneInput, setCustomerPhoneInput] = useState('');
   const [street, setStreet] = useState('');
@@ -1059,9 +1106,10 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
       .map(p => ({ product: p, quantity: quantities[p.id] })),
     [products, quantities]
   );
-  const total = selected.reduce(
+  const subtotalItems = selected.reduce(
     (sum, i) => sum + productUnitPrice(i.product) * i.quantity, 0
   );
+  const total = subtotalItems + (chosenDelivery?.fee || 0);
   const itemsCount = selected.reduce((sum, i) => sum + i.quantity, 0);
 
   const catalog = useMemo(() => {
@@ -1089,8 +1137,8 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
       setError('Informe o nome do cliente.');
       return;
     }
-    if (channel === 'delivery' && (!street.trim() || !city.trim())) {
-      setError('Pedido delivery precisa de rua e cidade.');
+    if (chosenDelivery.requiresAddress && (!street.trim() || !city.trim())) {
+      setError(`Pedido ${chosenDelivery.label} precisa de rua e cidade.`);
       return;
     }
     if (selected.length === 0) {
@@ -1105,6 +1153,8 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
     try {
       const order = await addManualOrder({
         channel,
+        deliveryOption: chosenDelivery.id,
+        completeNow: completeNow && !chosenDelivery.requiresAddress,
         customerName: customerNameInput.trim(),
         customerPhone: customerPhoneInput.trim(),
         address: {
@@ -1113,7 +1163,7 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
           state: stateUf.trim(), zipCode: zipCode.trim(),
         },
         paymentMethod,
-        paid,
+        paid: paid || completeNow,
         cpfOnInvoice,
         cpf: cpfOnInvoice ? cpfDigits(cpfInput) : undefined,
         note: note.trim(),
@@ -1147,7 +1197,7 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
           {/* Tipo */}
           <div className="grid grid-cols-2 gap-3">
             <button
-              type="button" onClick={() => setChannel('balcao')}
+              type="button" onClick={() => chooseChannel('balcao')}
               className={`py-3.5 rounded-2xl font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98] ${
                 channel === 'balcao' ? 'bg-gray-900 text-white ring-4 ring-orange-500/50' : 'bg-white text-gray-600 border border-gray-300'
               }`}
@@ -1155,7 +1205,7 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
               <Store className="w-5 h-5" /> BALCÃO
             </button>
             <button
-              type="button" onClick={() => setChannel('delivery')}
+              type="button" onClick={() => chooseChannel('delivery')}
               className={`py-3.5 rounded-2xl font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98] ${
                 channel === 'delivery' ? 'bg-orange-500 text-white ring-4 ring-orange-500/40' : 'bg-white text-gray-600 border border-gray-300'
               }`}
@@ -1163,6 +1213,58 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
               <Bike className="w-5 h-5" /> DELIVERY
             </button>
           </div>
+
+          {/* Entrega / transportadora */}
+          <section className={cardClass}>
+            <h4 className="font-black text-gray-900 text-sm mb-1 flex items-center gap-2">
+              <Truck className="w-4 h-4 text-orange-500" /> Entrega / transportadora
+            </h4>
+            <p className="text-[11px] text-gray-500 mb-3">
+              Como o cliente recebe. A taxa é a configurada em Configurações da loja
+              e entra no total; o servidor confere o valor.
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {deliveryOptions.map(opt => (
+                <button
+                  key={opt.id} type="button"
+                  onClick={() => {
+                    setDeliveryOptionId(opt.id);
+                    setChannel(opt.requiresAddress ? 'delivery' : 'balcao');
+                    if (opt.requiresAddress) setCompleteNow(false);
+                  }}
+                  className={`py-2.5 px-2 rounded-xl text-xs font-extrabold cursor-pointer transition-all active:scale-[0.98] ${
+                    deliveryOptionId === opt.id
+                      ? 'bg-[#0B3D91] text-white shadow-md'
+                      : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                  }`}
+                >
+                  {opt.label}
+                  <span className="block text-[10px] font-bold opacity-80">
+                    {opt.fee === 0 ? 'GRÁTIS' : fmtBRL(opt.fee)}
+                  </span>
+                </button>
+              ))}
+            </div>
+            {!chosenDelivery.requiresAddress && (
+              <label className="mt-3 flex items-center justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 cursor-pointer">
+                <span>
+                  <span className="block text-sm font-extrabold text-gray-900">Finalizar agora no balcão</span>
+                  <span className="block text-xs text-gray-500 mt-0.5">
+                    {completeNow
+                      ? 'Ligado: cadastra já pago e entregue, sem entrar na fila.'
+                      : 'Desligado: entra na fila Preparando, como os outros pedidos.'}
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={completeNow}
+                  onChange={e => { setCompleteNow(e.target.checked); if (e.target.checked) setPaid(true); }}
+                  className="h-6 w-6 shrink-0 accent-emerald-600 cursor-pointer"
+                  aria-label="Finalizar agora no balcão"
+                />
+              </label>
+            )}
+          </section>
 
           {/* Cliente */}
           <section className={cardClass}>
@@ -1181,7 +1283,7 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
                   placeholder="(11) 99999-9999" className={inputClass} inputMode="tel" autoComplete="tel" />
               </div>
             </div>
-            {channel === 'delivery' && (
+            {chosenDelivery.requiresAddress && (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-3">
                 <div className="col-span-2">
                   <label className={labelClass} htmlFor="manual-street">Rua *</label>
@@ -1306,6 +1408,13 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
                     </button>
                   </div>
                 ))}
+                <div className="flex justify-between text-gray-600">
+                  <span>Subtotal</span><span>{fmtBRL(subtotalItems)}</span>
+                </div>
+                <div className="flex justify-between text-gray-600">
+                  <span>Frete ({chosenDelivery.label})</span>
+                  <span>{chosenDelivery.fee === 0 ? 'GRÁTIS' : fmtBRL(chosenDelivery.fee)}</span>
+                </div>
                 <div className="flex justify-between border-t border-orange-200 pt-2 font-black text-gray-900">
                   <span>Total</span>
                   <span className="text-[#0B3D91]">{fmtBRL(total)}</span>
@@ -1390,9 +1499,100 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
             className="flex-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black py-3.5 rounded-2xl text-sm flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition-all"
           >
             <CheckCircle2 className="w-5 h-5" />
-            {saving ? 'Cadastrando...' : 'Cadastrar Pedido'}
+            {saving ? 'Cadastrando...' : completeNow ? 'Finalizar venda no balcão' : 'Cadastrar Pedido'}
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** Cancelar pedido: só gerente/administrador, motivo obrigatório e
+ *  confirmação. O servidor valida o papel e estorna estoque/cashback/cupom.
+ *  Pedido já entregue só o administrador cancela (regra mostrada na tela). */
+function CancelOrderBox({ order, staffRole, cancelOrder }: {
+  order: Order;
+  staffRole: StaffRole;
+  cancelOrder: (id: string, reason: string) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  if (order.status === 'Cancelado') {
+    return (
+      <p className="bg-red-50 border border-red-200 text-red-700 font-bold rounded-xl px-3 py-2.5">
+        ❌ Pedido cancelado{order.address?.cancelledByName ? ` por ${order.address.cancelledByName}` : ''}
+        {order.address?.cancelReason ? <> — motivo: <strong>{order.address.cancelReason}</strong></> : null}
+        . Estoque, cashback e cupom foram estornados.
+      </p>
+    );
+  }
+  if (staffRole === 'atendente') return null;
+  const deliveredBlocked = order.status === 'Entregue' && staffRole !== 'admin';
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="w-full bg-white hover:bg-red-50 text-red-700 border border-red-300 font-extrabold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+      >
+        <X className="w-4 h-4" /> Cancelar pedido
+      </button>
+    );
+  }
+  return (
+    <div className="bg-red-50 border border-red-200 rounded-2xl p-3 space-y-2">
+      <p className="font-extrabold text-red-800">Cancelar o pedido {orderNumber(order)}?</p>
+      <p className="text-red-700">
+        O estoque volta, o cashback e o cupom são estornados e o pedido sai do
+        faturamento. {deliveredBlocked
+          ? 'Este pedido já foi entregue: só o administrador/coordenador pode cancelar.'
+          : 'Se o cliente já pagou, combine a devolução do valor com ele.'}
+      </p>
+      <label className="block">
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-red-700">Motivo do cancelamento *</span>
+        <input
+          value={reason}
+          onChange={e => setReason(e.target.value.slice(0, 500))}
+          placeholder="Ex.: cliente desistiu, produto avariado, pedido duplicado..."
+          className={`${inputClass} mt-1`}
+          maxLength={500}
+        />
+      </label>
+      {error && <p className="font-bold text-red-700" role="alert">{error}</p>}
+      <div className="flex gap-2">
+        <button
+          type="button"
+          disabled={saving || deliveredBlocked}
+          onClick={async () => {
+            if (reason.trim().length < 3) {
+              setError('Informe o motivo do cancelamento.');
+              return;
+            }
+            if (!window.confirm(`Confirmar o cancelamento do pedido ${orderNumber(order)}? O estoque será estornado.`)) return;
+            setSaving(true); setError('');
+            try {
+              await cancelOrder(order.id, reason.trim());
+              setOpen(false);
+            } catch (err: any) {
+              setError(err?.message || 'Não foi possível cancelar no servidor. Tente de novo.');
+            } finally {
+              setSaving(false);
+            }
+          }}
+          className="flex-1 bg-red-600 hover:bg-red-500 disabled:opacity-40 text-white font-extrabold py-2.5 rounded-xl text-xs cursor-pointer"
+        >
+          {saving ? 'Cancelando…' : 'Confirmar cancelamento'}
+        </button>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => { setOpen(false); setError(''); }}
+          className="bg-white hover:bg-gray-100 text-gray-700 border border-gray-300 font-extrabold px-4 py-2.5 rounded-xl text-xs cursor-pointer"
+        >
+          Voltar
+        </button>
       </div>
     </div>
   );
@@ -1404,8 +1604,10 @@ const OrderCard: React.FC<{
   onToggle: () => void;
   confirmPixPayment: (id: string) => Promise<void>;
   updateOrderStatus: (id: string, status: Order['status']) => Promise<void>;
+  cancelOrder: (id: string, reason: string) => Promise<void>;
+  staffRole: StaffRole;
   onPrintOrder: (order: Order) => void;
-}> = ({ order, open, onToggle, confirmPixPayment, updateOrderStatus, onPrintOrder }) => {
+}> = ({ order, open, onToggle, confirmPixPayment, updateOrderStatus, cancelOrder, staffRole, onPrintOrder }) => {
   const next = NEXT_STATUS[order.status];
   const isPixPending = order.paymentMethod === 'PIX' && !order.pixConfirmed;
   const hasReceipt = Boolean(order.pixReceipt || order.hasPixReceipt);
@@ -1425,6 +1627,7 @@ const OrderCard: React.FC<{
     Preparando: 'bg-amber-100 text-amber-700',
     Enviado: 'bg-purple-100 text-purple-700',
     Entregue: 'bg-emerald-100 text-emerald-700',
+    Cancelado: 'bg-red-100 text-red-700',
   };
 
   return (
@@ -1434,8 +1637,8 @@ const OrderCard: React.FC<{
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-black text-gray-900">{orderNumber(order)}</span>
             <OriginBadge order={order} />
-            <span className="bg-[#0B3D91] text-white text-[9px] font-black px-1.5 py-0.5 rounded uppercase">{channelLabel(order)}</span>
-            <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${statusBadge[order.status]}`}>{order.status === 'Enviado' ? 'Saiu para entregar' : order.status === 'Entregue' ? 'Concluído' : 'Preparando'}</span>
+            <DeliveryBadge order={order} />
+            <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${statusBadge[order.status]}`}>{STATUS_LABEL[order.status] === 'Pedido na Fila' ? 'Preparando' : STATUS_LABEL[order.status]}</span>
             {order.paymentMethod === 'PIX' && (
               <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${order.pixConfirmed ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
                 {order.pixConfirmed ? '✓ PIX' : '⏳ PIX pendente'}
@@ -1551,7 +1754,7 @@ const OrderCard: React.FC<{
           <div>
             <p className="text-gray-400 font-medium mb-1.5">Alterar status:</p>
             <div className="flex flex-wrap gap-1.5">
-              {STATUSES.map(st => (
+              {STATUSES.filter(st => st !== 'Cancelado').map(st => (
                 <button
                   key={st}
                   type="button"
@@ -1563,6 +1766,8 @@ const OrderCard: React.FC<{
               ))}
             </div>
           </div>
+
+          <CancelOrderBox order={order} staffRole={staffRole} cancelOrder={cancelOrder} />
         </div>
       )}
     </div>
@@ -1571,9 +1776,11 @@ const OrderCard: React.FC<{
 
 /* ---------------- Histórico de Pedidos (abas Pedidos | Faturamento) ---------------- */
 
-function HistoryModule({ orders, period, setPeriod, stats, onPrintOrder }: {
+function HistoryModule({ orders, period, setPeriod, stats, onPrintOrder, cancelOrder, staffRole }: {
   orders: Order[]; period: PeriodId; setPeriod: (p: PeriodId) => void;
   onPrintOrder: (order: Order) => void;
+  cancelOrder: (id: string, reason: string) => Promise<void>;
+  staffRole: StaffRole;
   stats: { revenue: number; orders: number; ticket: number; items: number };
 }) {
   const [tab, setTab] = useState<'pedidos' | 'faturamento'>('pedidos');
@@ -1643,7 +1850,7 @@ function HistoryModule({ orders, period, setPeriod, stats, onPrintOrder }: {
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-black text-gray-900">{orderNumber(o)}</span>
                       <OriginBadge order={o} />
-                      <span className="bg-[#0B3D91] text-white text-[9px] font-black px-1.5 py-0.5 rounded uppercase">{channelLabel(o)}</span>
+                      <DeliveryBadge order={o} />
                       <span className="bg-gray-100 text-gray-600 text-[9px] font-black px-1.5 py-0.5 rounded uppercase">{STATUS_LABEL[o.status]}</span>
                     </div>
                     {(customerName(o) || customerPhone(o)) && (
@@ -1665,9 +1872,20 @@ function HistoryModule({ orders, period, setPeriod, stats, onPrintOrder }: {
                         <MapPin className="w-3 h-3 shrink-0" /> <span className="truncate">{orderAddress(o)}</span>
                       </p>
                     )}
+                    {o.status === 'Cancelado' && (
+                      <p className="text-[11px] text-red-700 font-bold mt-1">
+                        ❌ Cancelado{o.address?.cancelledByName ? ` por ${o.address.cancelledByName}` : ''}
+                        {o.address?.cancelReason ? ` — ${o.address.cancelReason}` : ''} (não conta no faturamento)
+                      </p>
+                    )}
+                    {o.status !== 'Cancelado' && staffRole !== 'atendente' && (
+                      <div className="mt-2 max-w-md text-xs">
+                        <CancelOrderBox order={o} staffRole={staffRole} cancelOrder={cancelOrder} />
+                      </div>
+                    )}
                   </div>
                   <div className="shrink-0 flex flex-col items-end gap-2">
-                    <p className="text-base font-black text-[#0B3D91]">{fmtBRL(o.total)}</p>
+                    <p className={`text-base font-black ${o.status === 'Cancelado' ? 'text-red-600 line-through' : 'text-[#0B3D91]'}`}>{fmtBRL(o.total)}</p>
                     <button
                       type="button"
                       onClick={() => onPrintOrder(o)}
@@ -1683,7 +1901,7 @@ function HistoryModule({ orders, period, setPeriod, stats, onPrintOrder }: {
           )}
         </>
       ) : (
-        <DashboardModule orders={filterByPeriod(orders, period)} stats={stats} />
+        <DashboardModule orders={filterByPeriod(orders, period).filter(isSale)} stats={stats} />
       )}
     </div>
   );
@@ -1828,8 +2046,8 @@ function DashboardModule({ orders, stats }: {
         ))}
       </div>
       <p className="text-[11px] text-gray-500">
-        Números dos pedidos reais da loja no período selecionado, incluindo pedidos pendentes
-        (a loja não tem status de cancelado).
+        Números dos pedidos reais da loja no período selecionado, incluindo pedidos pendentes.
+        Pedidos cancelados não contam como venda.
       </p>
 
       {orders.length === 0 ? (
@@ -2517,6 +2735,10 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
   const [savingWhatsapp, setSavingWhatsapp] = useState(false);
   const [whatsappError, setWhatsappError] = useState('');
   const [whatsappSuccess, setWhatsappSuccess] = useState('');
+  const [deliveryOpts, setDeliveryOpts] = useState<DeliveryOption[]>(DEFAULT_DELIVERY_OPTIONS);
+  const [savingDelivery, setSavingDelivery] = useState(false);
+  const [deliveryError, setDeliveryError] = useState('');
+  const [deliverySuccess, setDeliverySuccess] = useState('');
   const [printer, setPrinter] = useState<PrinterSettings>(printerSettings);
   const [savingPrinter, setSavingPrinter] = useState(false);
   const [printerError, setPrinterError] = useState('');
@@ -2539,6 +2761,7 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
         setWhatsappInput(data.whatsappDisplay || '');
         setPrinter(data.printerSettings);
         onPrinterSettingsChange(data.printerSettings);
+        if (data.deliveryOptions.length > 0) setDeliveryOpts(data.deliveryOptions);
       })
       .catch(err => { if (!cancelled) setError(err?.message || 'Não foi possível carregar as configurações.'); })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -2598,6 +2821,33 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
     }
   };
 
+  const saveDelivery = async () => {
+    setDeliveryError(''); setDeliverySuccess('');
+    if (!deliveryOpts.some(o => o.enabled)) {
+      setDeliveryError('Deixe pelo menos uma opção de entrega ligada.');
+      return;
+    }
+    if (deliveryOpts.some(o => !Number.isFinite(o.fee) || o.fee < 0 || o.fee > 1000)) {
+      setDeliveryError('Taxa inválida: informe de R$ 0,00 a R$ 1.000,00 em cada opção.');
+      return;
+    }
+    setSavingDelivery(true);
+    try {
+      const data = await clientAdminUpdateStoreSettings({
+        deliveryOptions: deliveryOpts.map(o => ({ id: o.id, fee: o.fee, enabled: o.enabled })),
+      });
+      setAvailable(data.available);
+      if (data.deliveryOptions.length > 0) setDeliveryOpts(data.deliveryOptions);
+      setShipping(data.shippingBanner.shipping);
+      await refreshStoreSettings();
+      setDeliverySuccess('Entrega configurada: as taxas e opções ligadas já valem no checkout e no PDV.');
+    } catch (err: any) {
+      setDeliveryError(err?.message || 'Não foi possível salvar a entrega. Tente novamente.');
+    } finally {
+      setSavingDelivery(false);
+    }
+  };
+
   const savePrinter = async () => {
     setPrinterError(''); setPrinterSuccess('');
     setSavingPrinter(true);
@@ -2629,7 +2879,7 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
         <p className="text-xs text-gray-500 mt-1 leading-relaxed">
           Aquela linha no topo da loja com retirada, entrega local e transportadora.
           Ela fica <strong>escondida</strong> até você ligar aqui. Os valores exibidos são
-          sempre os do checkout ({fmtBRL(shipping.localDelivery)} e {fmtBRL(shipping.carrier)}) —
+          sempre os configurados em Entrega e transportadoras abaixo ({fmtBRL(shipping.localDelivery)} e {fmtBRL(shipping.carrier)}) —
           aqui você edita só os textos, para a faixa nunca anunciar valor diferente do cobrado.
         </p>
 
@@ -2698,6 +2948,78 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
           className="mt-5 bg-orange-500 hover:bg-orange-400 disabled:opacity-40 text-white font-extrabold px-6 py-3 rounded-xl text-sm cursor-pointer transition-colors"
         >
           {saving ? 'Salvando…' : 'Salvar configurações'}
+        </button>
+      </div>
+
+      <div className={cardClass}>
+        <h3 className="text-sm font-extrabold text-gray-900 flex items-center gap-2">
+          <Truck className="w-4 h-4 text-[#0B3D91]" /> Entrega e transportadoras
+        </h3>
+        <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+          Opções que o cliente escolhe no checkout e a equipe escolhe no PDV:
+          <strong> Retirada na Loja, Balcão, Entrega Local, Mercado Livre, Shopee,
+          Expresso e Transportadora</strong>. Ajuste a <strong>taxa</strong> de cada uma
+          e <strong>ligue/desligue</strong> as que não usa. O servidor cobra exatamente
+          a taxa daqui — o cliente não consegue alterar o valor. Retirada e Balcão
+          não pedem endereço; as demais pedem endereço completo.
+        </p>
+
+        {!available && (
+          <div className="mt-4 flex gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <p>
+              Configurações ainda não ativadas no banco. Execute o arquivo
+              <strong> STORE_SETTINGS.sql</strong> no SQL Editor do Supabase para salvar —
+              até lá, valem as taxas padrão mostradas abaixo.
+            </p>
+          </div>
+        )}
+
+        <div className="mt-4 space-y-2">
+          {deliveryOpts.map(opt => (
+            <div key={opt.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 p-3">
+              <div className="flex-1 min-w-[180px]">
+                <p className="text-sm font-extrabold text-gray-900">{opt.label}</p>
+                <p className="text-[11px] text-gray-500">
+                  {opt.desc}{opt.requiresAddress ? ' • pede endereço' : ' • sem endereço'}
+                </p>
+              </div>
+              <label className="block w-32">
+                <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Taxa (R$)</span>
+                <input
+                  type="number" min={0} max={1000} step="0.01" inputMode="decimal"
+                  value={opt.fee}
+                  onChange={e => setDeliveryOpts(prev => prev.map(o =>
+                    o.id === opt.id ? { ...o, fee: Number(e.target.value) } : o))}
+                  className={`${inputClass} mt-1`}
+                  aria-label={`Taxa de ${opt.label}`}
+                />
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer pt-4">
+                <input
+                  type="checkbox"
+                  checked={opt.enabled}
+                  onChange={e => setDeliveryOpts(prev => prev.map(o =>
+                    o.id === opt.id ? { ...o, enabled: e.target.checked } : o))}
+                  className="h-6 w-6 accent-orange-500 cursor-pointer"
+                  aria-label={`Ligar ${opt.label}`}
+                />
+                <span className="text-xs font-extrabold text-gray-700">{opt.enabled ? 'Ligada' : 'Desligada'}</span>
+              </label>
+            </div>
+          ))}
+        </div>
+
+        {deliveryError && <p className="mt-4 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-bold text-red-700">{deliveryError}</p>}
+        {deliverySuccess && <p className="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-bold text-emerald-700">{deliverySuccess}</p>}
+
+        <button
+          type="button"
+          onClick={saveDelivery}
+          disabled={savingDelivery || !available}
+          className="mt-5 bg-[#0B3D91] hover:bg-[#0B3D91]/90 disabled:opacity-40 text-white font-extrabold px-6 py-3 rounded-xl text-sm cursor-pointer transition-colors"
+        >
+          {savingDelivery ? 'Salvando…' : 'Salvar entrega e transportadoras'}
         </button>
       </div>
 

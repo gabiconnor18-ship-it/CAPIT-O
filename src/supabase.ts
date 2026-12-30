@@ -1,8 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
 import type { Session, User as AuthUser } from "@supabase/supabase-js";
-import type { Coupon, Product, Order, User, ShippingBannerSettings, PrinterSettings } from "./types";
+import type { Coupon, Product, Order, User, ShippingBannerSettings, PrinterSettings, DeliveryOption } from "./types";
 import { DEFAULT_PRINTER_SETTINGS } from "./types";
-import { DEFAULT_SHIPPING_BANNER } from "./types";
+import { DEFAULT_SHIPPING_BANNER, DEFAULT_DELIVERY_OPTIONS } from "./types";
 import { STORE_WHATSAPP_NUMBER } from "./storeContact";
 
 // ----------------------------------------------------
@@ -475,6 +475,10 @@ export async function clientAddOrder(payload: PlaceOrderPayload): Promise<Order>
 
 export interface ManualOrderPayload {
   channel: "balcao" | "delivery";
+  /** Opção de entrega escolhida no PDV (id); taxa vem do servidor. */
+  deliveryOption?: string;
+  /** Balcão/retirada: cadastra já pago e entregue. */
+  completeNow?: boolean;
   customerName: string;
   customerPhone: string;
   address: {
@@ -563,6 +567,8 @@ function normalizeShippingBanner(raw: any): ShippingBannerSettings {
 
 export interface StoreSettingsData {
   shippingBanner: ShippingBannerSettings;
+  /** Opções de entrega com taxa (público: só ligadas; admin: todas). */
+  deliveryOptions: DeliveryOption[];
   /** Dígitos com DDI; null = WhatsApp removido (botão some da loja). */
   whatsappNumber: string | null;
   whatsappDisplay: string | null;
@@ -591,6 +597,27 @@ function normalizePrinterSettings(raw: any): PrinterSettings {
   };
 }
 
+function normalizeDeliveryOptions(raw: any): DeliveryOption[] {
+  if (!Array.isArray(raw)) return DEFAULT_DELIVERY_OPTIONS;
+  const byId = new Map(raw.filter((o: any) => o && typeof o.id === "string").map((o: any) => [o.id, o]));
+  // Servidor antigo sem o campo já cai no padrão acima; com campo, vale
+  // exatamente o que ele mandou (público manda só as ligadas).
+  return DEFAULT_DELIVERY_OPTIONS
+    .filter(def => byId.has(def.id))
+    .map(def => {
+      const o = byId.get(def.id);
+      const fee = Number(o.fee);
+      return {
+        ...def,
+        label: typeof o.label === "string" && o.label ? o.label : def.label,
+        desc: typeof o.desc === "string" && o.desc ? o.desc : def.desc,
+        fee: Number.isFinite(fee) && fee >= 0 ? fee : def.fee,
+        enabled: o.enabled !== false,
+        requiresAddress: typeof o.requiresAddress === "boolean" ? o.requiresAddress : def.requiresAddress,
+      };
+    });
+}
+
 function normalizeStoreSettings(data: any): StoreSettingsData {
   // Servidor antigo sem o campo: mantém o número padrão da loja.
   const hasField = data && "whatsappNumber" in data;
@@ -601,6 +628,7 @@ function normalizeStoreSettings(data: any): StoreSettingsData {
     : STORE_WHATSAPP_NUMBER;
   return {
     shippingBanner: normalizeShippingBanner(data?.shippingBanner),
+    deliveryOptions: normalizeDeliveryOptions(data?.deliveryOptions),
     whatsappNumber: number,
     whatsappDisplay:
       typeof data?.whatsappDisplay === "string" ? data.whatsappDisplay : null,
@@ -633,6 +661,7 @@ export async function clientAdminUpdateStoreSettings(settings: {
   };
   whatsappNumber?: string | null;
   printerSettings?: PrinterSettings;
+  deliveryOptions?: { id: string; fee: number; enabled: boolean }[];
 }): Promise<StoreSettingsData> {
   const data = await safeFetchJson("/api/admin/store-settings", {
     method: "PUT",
@@ -694,6 +723,19 @@ export async function clientUpdateOrderStatus(id: string, status: string, histor
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status, description: history[history.length - 1]?.description || "" })
+  });
+  return mapOrderFromDb(data);
+}
+
+/**
+ * Cancela um pedido (só gerente/administrador; backend valida o papel e
+ * estorna estoque/cashback/cupom). Motivo obrigatório. Erro sobe.
+ */
+export async function clientCancelOrder(id: string, reason: string): Promise<any> {
+  const data = await safeFetchJson(`/api/orders/${encodeURIComponent(id)}/cancel`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason }),
   });
   return mapOrderFromDb(data);
 }

@@ -1,0 +1,50 @@
+# Capitão Embalagens na VPS do cliente — EXEMPLO, ajustar antes de usar.
+# Uso: copiar para a raiz do projeto na VPS, trocar o domínio abaixo,
+# preencher o .env (ver .env.example desta pasta) e rodar:
+#   docker compose up -d --build
+# Pré-requisito: DNS do domínio já apontando para o IP da VPS
+# (ver DNS_DOMINIO.md), para o Caddy emitir o certificado HTTPS.
+
+services:
+  loja:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # Variáveis VITE_* entram no site durante o build.
+        # Se trocar de banco, rebuildar: docker compose up -d --build
+        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL}
+        VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY}
+    container_name: capitao-loja
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+    # Sem "ports": a porta 3000 fica só na rede interna do Docker.
+    # Quem responde na internet é o Caddy (80/443).
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: capitao-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    command: >
+      caddy reverse-proxy
+      --from loja.exemplo.com.br
+      --to loja:3000
+    volumes:
+      # Certificados HTTPS e estado do Caddy sobrevivem a reinícios.
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - loja
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -27,12 +27,14 @@ export interface CartItem {
   quantity: number;
 }
 
+export type OrderStatus = 'Pendente' | 'Preparando' | 'Enviado' | 'Entregue' | 'Cancelado';
+
 export interface Order {
   id: string;
   date: string;
   items: CartItem[];
   total: number;
-  status: 'Pendente' | 'Preparando' | 'Enviado' | 'Entregue';
+  status: OrderStatus;
   paymentMethod: string;
   deliveryOption: string;
   address: {
@@ -58,6 +60,13 @@ export interface Order {
     /** Quem da equipe cadastrou o pedido manual. */
     createdByName?: string;
     createdByRole?: string;
+    /** Opção de entrega escolhida (id estável; rótulo em deliveryOption). */
+    deliveryOptionId?: string;
+    /** Cancelamento (gerente/admin): motivo e quem cancelou. */
+    cancelReason?: string;
+    cancelledByName?: string;
+    cancelledByRole?: string;
+    cancelledAt?: string;
   };
   /** Cliente do site (null em pedido manual); ajuda a inferir a origem. */
   customerId?: string | null;
@@ -149,6 +158,47 @@ export const DEFAULT_SHIPPING_BANNER: ShippingBannerSettings = {
   shipping: { pickup: 0, localDelivery: 10, carrier: 19.9 },
   text: null,
 };
+
+/**
+ * Opções de entrega/transportadora da loja. O id é estável, o rótulo é o
+ * que fica gravado no pedido (delivery_option) e aparece na comanda.
+ * Taxa e liga/desliga são configuráveis pelo admin (Configurações da
+ * loja); o servidor valida e cobra a taxa configurada — o cliente nunca
+ * altera o valor. Retirada e Balcão não exigem endereço.
+ */
+export type DeliveryOptionId =
+  | 'retirada' | 'balcao' | 'entrega_local' | 'mercado_livre'
+  | 'shopee' | 'expresso' | 'transportadora';
+
+export interface DeliveryOption {
+  id: DeliveryOptionId;
+  label: string;
+  desc: string;
+  fee: number;
+  enabled: boolean;
+  requiresAddress: boolean;
+}
+
+export const DEFAULT_DELIVERY_OPTIONS: DeliveryOption[] = [
+  { id: 'retirada', label: 'Retirada na Loja', desc: 'Você retira na loja, sem custo de frete', fee: 0, enabled: true, requiresAddress: false },
+  { id: 'balcao', label: 'Balcão', desc: 'Atendimento e retirada direto no balcão da loja', fee: 0, enabled: true, requiresAddress: false },
+  { id: 'entrega_local', label: 'Entrega Local', desc: 'Entrega feita pela própria loja na região', fee: 10, enabled: true, requiresAddress: true },
+  { id: 'mercado_livre', label: 'Mercado Livre', desc: 'Envio pelo Mercado Livre (Mercado Envios)', fee: 19.9, enabled: true, requiresAddress: true },
+  { id: 'shopee', label: 'Shopee', desc: 'Envio pela Shopee (Shopee Xpress)', fee: 19.9, enabled: true, requiresAddress: true },
+  { id: 'expresso', label: 'Expresso', desc: 'Envio expresso, prazo confirmado pela loja', fee: 29.9, enabled: true, requiresAddress: true },
+  { id: 'transportadora', label: 'Transportadora', desc: 'Envio por transportadora, prazo confirmado pela loja', fee: 19.9, enabled: true, requiresAddress: true },
+];
+
+/** Rótulos antigos aceitos (pedidos já gravados continuam legíveis). */
+export const LEGACY_DELIVERY_LABELS: Record<string, DeliveryOptionId> = {
+  'Retirada': 'retirada',
+  'Entrega': 'entrega_local',
+};
+
+export function deliveryOptionByLabel(label: string): DeliveryOption | undefined {
+  const id = LEGACY_DELIVERY_LABELS[label];
+  return DEFAULT_DELIVERY_OPTIONS.find(o => o.label === label || o.id === id);
+}
 
 export type PrinterPaperSize = '58mm' | '80mm' | 'A4';
 

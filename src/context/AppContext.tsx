@@ -12,6 +12,8 @@ import {
   GiftListItem,
   ShippingBannerSettings,
   DEFAULT_SHIPPING_BANNER,
+  DeliveryOption,
+  DEFAULT_DELIVERY_OPTIONS,
   INITIAL_USER,
   INITIAL_SCHOOL_LIST,
   INITIAL_GIFT_LIST
@@ -25,6 +27,7 @@ import {
   clientCreateManualOrder,
   ManualOrderPayload,
   clientUpdateOrderStatus,
+  clientCancelOrder,
   clientUploadPixReceipt,
   clientConfirmPixPayment,
   clientUpdateCustomerProfile,
@@ -103,6 +106,8 @@ interface AppContextType {
   giftList: GiftListItem[];
   /** Faixa de frete do cabeçalho (admin liga/edita; desligada por padrão). */
   shippingBanner: ShippingBannerSettings;
+  /** Opções de entrega ligadas, com a taxa do servidor. */
+  deliveryOptions: DeliveryOption[];
   refreshStoreSettings: () => Promise<void>;
   activeTheme: 'light' | 'dark';
   /** true somente se o papel na equipe for administrador. */
@@ -134,6 +139,8 @@ interface AppContextType {
   addManualOrder: (payload: ManualOrderPayload) => Promise<Order>;
   validateCoupon: (code: string) => Promise<{ coupon: Coupon; subtotal: number; discount: number }> ;
   updateOrderStatus: (orderId: string, status: 'Pendente' | 'Preparando' | 'Enviado' | 'Entregue') => Promise<void>;
+  /** Cancela pedido (gerente/admin; servidor valida e estorna). */
+  cancelOrder: (orderId: string, reason: string) => Promise<void>;
   uploadPixReceipt: (orderId: string, base64Receipt: string) => Promise<void>;
   confirmPixPayment: (orderId: string) => Promise<void>;
   
@@ -256,10 +263,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // da loja. Sem API/tabela/configuração, continua escondida.
   const [shippingBanner, setShippingBanner] =
     useState<ShippingBannerSettings>(DEFAULT_SHIPPING_BANNER);
+  const [deliveryOptions, setDeliveryOptions] =
+    useState<DeliveryOption[]>(DEFAULT_DELIVERY_OPTIONS.filter(o => o.enabled));
   const refreshStoreSettings = async () => {
     try {
       const data = await clientGetStoreSettings();
       setShippingBanner(data.shippingBanner);
+      if (data.deliveryOptions.length > 0) setDeliveryOptions(data.deliveryOptions);
       // WhatsApp configurado no admin; removido lá = some da loja.
       setWhatsappNumber(data.whatsappNumber ?? '');
     } catch {
@@ -494,7 +504,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     cpfNaNota?: { cpfOnInvoice: boolean; cpf?: string },
     note?: string
   ): Promise<Order> => {
-    const isPickup = deliveryOption === "Retirada na Loja" || deliveryOption === "Retirada";
+    const chosenDelivery = deliveryOptions.find(
+      o => o.id === deliveryOption || o.label === deliveryOption
+    );
+    const isPickup = chosenDelivery
+      ? !chosenDelivery.requiresAddress
+      : deliveryOption === "Retirada na Loja" || deliveryOption === "Retirada" || deliveryOption === "Balcão";
     const selectedAddress =
       user.addresses.find(addr => addr.id === addressId) ||
       user.addresses.find(addr => addr.isDefault) ||
@@ -524,7 +539,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         : {
             // Retirada na loja não exige endereço cadastrado.
-            street: "Retirada na Loja",
+            street: chosenDelivery?.label || "Retirada na Loja",
             number: "",
             city: "",
             state: "",
@@ -664,6 +679,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         address: { ...updatedOrder.address, cpf: updatedOrder.address?.cpf ?? ord.address?.cpf },
       };
     }));
+  };
+
+  const cancelOrder = async (orderId: string, reason: string): Promise<void> => {
+    // Só muda na tela depois que o servidor confirma o cancelamento e
+    // o estorno. Atendente recebe o erro do servidor (sem acesso).
+    const cancelled = await clientCancelOrder(orderId, reason.trim());
+    setOrders(prev => prev.map(ord => {
+      if (ord.id !== orderId) return ord;
+      return {
+        ...cancelled,
+        pixReceipt: cancelled.pixReceipt ?? ord.pixReceipt,
+        address: { ...cancelled.address, cpf: cancelled.address?.cpf ?? ord.address?.cpf },
+      };
+    }));
+    // Estoque voltou no servidor: recarrega o catálogo (best-effort).
+    clientGetProducts()
+      .then(data => { if (data && data.length > 0) setProducts(data); })
+      .catch(() => {});
   };
 
   // Product Reviews: gravada no servidor; só aparece após confirmar.
@@ -1185,6 +1218,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       schoolList,
       giftList,
       shippingBanner,
+      deliveryOptions,
       refreshStoreSettings,
       activeTheme,
       isAdmin,
@@ -1204,6 +1238,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addManualOrder,
       validateCoupon,
       updateOrderStatus,
+      cancelOrder,
       uploadPixReceipt,
       confirmPixPayment,
       addReview,

@@ -162,6 +162,7 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
                   if (order.status === 'Preparando') statusColor = "bg-amber-100 text-amber-800 border-amber-200";
                   if (order.status === 'Enviado') statusColor = "bg-purple-100 text-purple-800 border-purple-200";
                   if (order.status === 'Entregue') statusColor = "bg-emerald-100 text-emerald-800 border-emerald-200";
+                  if (order.status === 'Cancelado') statusColor = "bg-red-100 text-red-800 border-red-200";
 
                   return (
                     <div 
@@ -193,7 +194,7 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
                       {/* Footer total and tracker trigger */}
                       <div className="border-t border-gray-100 dark:border-gray-700 pt-2 flex justify-between items-center">
                         <div>
-                          <p className="text-[10px] text-gray-400 leading-none">Total Pago:</p>
+                          <p className="text-[10px] text-gray-400 leading-none">{order.status === 'Cancelado' ? 'Total do pedido cancelado:' : 'Total Pago:'}</p>
                           <p className="text-sm font-semibold text-[#1565C0] dark:text-blue-400 mt-1">R$ {order.total.toFixed(2)}</p>
                         </div>
 
@@ -201,7 +202,7 @@ export const CustomerProfile: React.FC<{ initialTab?: 'history' | 'loyalty' | 'a
                           onClick={() => setTrackingOrder(order)}
                           className="bg-[#1565C0]/5 hover:bg-[#1565C0]/10 text-[#1565C0] dark:bg-[#1565C0]/10 dark:text-[#1565C0] border border-[#1565C0]/10 px-3.5 py-2 rounded-xl text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-all active:scale-95"
                         >
-                          <span>Acompanhar Entrega</span>
+                          <span>{order.status === 'Cancelado' ? 'Ver cancelamento' : 'Acompanhar Entrega'}</span>
                           <ChevronRight className="w-3.5 h-3.5" />
                         </button>
                       </div>

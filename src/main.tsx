@@ -1,6 +1,7 @@
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import {ErrorBoundary} from './components/ErrorBoundary.tsx';
 import './index.css';
 
 // PWA da loja do cliente: service worker só aqui (nunca no /admin).
@@ -12,6 +13,8 @@ if ('serviceWorker' in navigator && window.location.hostname !== 'localhost') {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary area="loja">
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 );

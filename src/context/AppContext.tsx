@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
 import {
   Product,
   CartItem,
@@ -56,6 +56,36 @@ const newIdempotencyKey = (): string =>
   (typeof crypto !== 'undefined' && 'randomUUID' in crypto)
     ? crypto.randomUUID()
     : `key-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+
+/**
+ * Chave de idempotência estável do checkout: derivada da "geração" do
+ * carrinho + conteúdo da compra. O mesmo carrinho finalizado em duas abas
+ * gera a MESMA chave (o servidor devolve o pedido já criado, sem duplicar);
+ * depois que o carrinho é limpo a geração avança e uma compra nova, mesmo
+ * com itens iguais, gera chave nova.
+ */
+const checkoutIdempotencyKey = (generation: number, fingerprint: string): string => {
+  const input = `${generation}|${fingerprint}`;
+  let out = '';
+  for (let seed = 0; seed < 4; seed++) {
+    let hash = 0x811c9dc5 ^ (seed * 0x9e3779b9);
+    for (let i = 0; i < input.length; i++) {
+      hash ^= input.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    out += (hash >>> 0).toString(16).padStart(8, '0');
+  }
+  return `checkout-${out}`;
+};
+
+const readCartGeneration = (): number => {
+  try {
+    const value = Number(localStorage.getItem('capi_cart_gen'));
+    return Number.isInteger(value) && value > 0 ? value : 1;
+  } catch {
+    return 1;
+  }
+};
 
 interface AppContextType {
   products: Product[];
@@ -207,6 +237,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : [];
   });
   
+  // Geração do carrinho (compartilhada entre abas via localStorage, mas
+  // lida uma vez por aba): aba antiga finalizando depois da compra feita
+  // em outra aba usa a geração antiga e cai na mesma chave de idempotência.
+  const cartGenerationRef = useRef<number>(readCartGeneration());
+
   const [favorites, setFavorites] = useState<string[]>(() => {
     const saved = safeParseLocalStorage<string[]>('capi_favorites', []);
     return Array.isArray(saved) ? saved.filter(id => !/^prod-\d{1,3}$/.test(id)) : [];
@@ -415,7 +450,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
-  const clearCart = () => setCart([]);
+  const clearCart = () => {
+    setCart([]);
+    // Carrinho limpo = próxima compra é outra: avança a geração para a
+    // chave de idempotência do próximo checkout ser nova.
+    const next = Math.max(cartGenerationRef.current, readCartGeneration()) + 1;
+    cartGenerationRef.current = next;
+    try {
+      localStorage.setItem('capi_cart_gen', String(next));
+    } catch {
+      // sem localStorage, a geração desta aba já avançou
+    }
+  };
 
   // Favorites
   const toggleFavorite = (productId: string) => {
@@ -485,7 +531,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           },
       couponCode: appliedCoupon,
       useCashback: true,
-      idempotencyKey: newIdempotencyKey(),
+      // Mesma chave para o mesmo carrinho/checkout em qualquer aba:
+      // finalizar nas duas não duplica o pedido.
+      idempotencyKey: checkoutIdempotencyKey(
+        cartGenerationRef.current,
+        [
+          cart
+            .map(item => `${item.product.id}x${item.quantity}`)
+            .sort()
+            .join(','),
+          paymentMethod,
+          deliveryOption,
+          selectedAddress?.id || '',
+          appliedCoupon || '',
+          cpfNaNota?.cpfOnInvoice ? cpfNaNota.cpf || '' : '',
+        ].join('|')
+      ),
       cpfOnInvoice: cpfNaNota?.cpfOnInvoice === true,
       cpf: cpfNaNota?.cpfOnInvoice ? cpfNaNota.cpf : undefined,
     });

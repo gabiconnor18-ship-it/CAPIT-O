@@ -1803,6 +1803,18 @@ function saoPauloStamp(): string {
   return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}`;
 }
 
+// Espera curta e aleatória entre tentativas de baixa/reversão de estoque:
+// sem ela, vários cadastros simultâneos do mesmo produto colidem em todas
+// as tentativas ao mesmo tempo e falham mesmo com estoque sobrando.
+const stockRetryWait = (attempt: number): Promise<void> =>
+  new Promise((resolve) =>
+    setTimeout(
+      resolve,
+      Math.min(300, 20 * 2 ** attempt) * (0.5 + Math.random())
+    )
+  );
+const STOCK_MAX_ATTEMPTS = 12;
+
 app.post(
   "/api/admin/orders",
   rateLimit(60, "admin-create-order"),
@@ -1812,7 +1824,7 @@ app.post(
     const decremented: { productId: string; quantity: number }[] = [];
     const rollbackStock = async () => {
       for (const { productId, quantity } of decremented.splice(0).reverse()) {
-        for (let attempt = 0; attempt < 5; attempt++) {
+        for (let attempt = 0; attempt < STOCK_MAX_ATTEMPTS; attempt++) {
           const { data: current } = await supabaseAdmin!
             .from("products").select("stock").eq("id", productId).maybeSingle();
           if (!current) break;
@@ -1823,6 +1835,7 @@ app.post(
             .eq("stock", current.stock)
             .select("id");
           if (updated && updated.length > 0) break;
+          if (attempt < STOCK_MAX_ATTEMPTS - 1) await stockRetryWait(attempt);
         }
       }
     };
@@ -1993,11 +2006,15 @@ app.post(
       subtotal = round2(subtotal);
 
       // Baixa condicional: só grava se o estoque ainda for o valor lido.
-      // Se outra venda mexeu no meio, relê e tenta de novo (ou recusa).
+      // Se outra venda mexeu no meio, espera um instante aleatório, relê
+      // e tenta de novo (até STOCK_MAX_ATTEMPTS) antes de recusar — assim
+      // cadastros simultâneos do mesmo produto se espalham no tempo em vez
+      // de colidirem em todas as tentativas. Nunca baixa além do estoque:
+      // cada tentativa confere a quantidade contra o estoque relido.
       for (const productId of productIds) {
         const quantity = quantityByProduct.get(productId)!;
         let done = false;
-        for (let attempt = 0; attempt < 5 && !done; attempt++) {
+        for (let attempt = 0; attempt < STOCK_MAX_ATTEMPTS && !done; attempt++) {
           const { data: current, error: readError } = await supabaseAdmin!
             .from("products").select("stock, name, is_active")
             .eq("id", productId).maybeSingle();
@@ -2022,6 +2039,9 @@ app.post(
             .select("id");
           if (updateError) throw updateError;
           done = Boolean(updated && updated.length > 0);
+          if (!done && attempt < STOCK_MAX_ATTEMPTS - 1) {
+            await stockRetryWait(attempt);
+          }
         }
         if (!done) {
           await rollbackStock();

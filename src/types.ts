@@ -50,7 +50,17 @@ export interface Order {
     note?: string;
     channel?: string;
     manual?: boolean;
+    /** Origem do pedido: site (checkout do cliente) ou loja (PDV/equipe). */
+    origin?: 'site' | 'loja';
+    /** CPF na nota: cliente pediu e o número (só dígitos). */
+    cpfOnInvoice?: boolean;
+    cpf?: string;
+    /** Quem da equipe cadastrou o pedido manual. */
+    createdByName?: string;
+    createdByRole?: string;
   };
+  /** Cliente do site (null em pedido manual); ajuda a inferir a origem. */
+  customerId?: string | null;
   trackingCode: string;
   statusHistory: { status: string; date: string; description: string }[];
   pixReceipt?: string;

@@ -88,7 +88,7 @@ interface AppContextType {
   toggleFavorite: (productId: string) => void;
   
   // Order Actions
-  placeOrder: (paymentMethod: string, deliveryOption: string, addressId: string, appliedCoupon: string | null) => Promise<Order>;
+  placeOrder: (paymentMethod: string, deliveryOption: string, addressId: string, appliedCoupon: string | null, cpfNaNota?: { cpfOnInvoice: boolean; cpf?: string }) => Promise<Order>;
   refreshOrders: () => Promise<Order[]>;
   /** Cadastra pedido manual do PDV (admin): servidor recalcula e baixa estoque. */
   addManualOrder: (payload: ManualOrderPayload) => Promise<Order>;
@@ -434,7 +434,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     paymentMethod: string,
     deliveryOption: string,
     addressId: string,
-    appliedCoupon: string | null
+    appliedCoupon: string | null,
+    cpfNaNota?: { cpfOnInvoice: boolean; cpf?: string }
   ): Promise<Order> => {
     const isPickup = deliveryOption === "Retirada na Loja" || deliveryOption === "Retirada";
     const selectedAddress =
@@ -474,6 +475,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           },
       couponCode: appliedCoupon,
       useCashback: true,
+      cpfOnInvoice: cpfNaNota?.cpfOnInvoice === true,
+      cpf: cpfNaNota?.cpfOnInvoice ? cpfNaNota.cpf : undefined,
     });
 
     setOrders(prev => [serverOrder, ...prev.filter(o => o.id !== serverOrder.id)]);

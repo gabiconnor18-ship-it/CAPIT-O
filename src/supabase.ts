@@ -415,6 +415,9 @@ export interface PlaceOrderPayload {
   address: Order["address"];
   couponCode: string | null;
   useCashback?: boolean;
+  /** CPF na nota (opcional; servidor valida). */
+  cpfOnInvoice?: boolean;
+  cpf?: string;
 }
 
 /**
@@ -446,6 +449,9 @@ export interface ManualOrderPayload {
   paymentMethod: string;
   paid: boolean;
   note: string;
+  /** CPF na nota (opcional; servidor valida). */
+  cpfOnInvoice?: boolean;
+  cpf?: string;
   items: { productId: string; quantity: number }[];
 }
 

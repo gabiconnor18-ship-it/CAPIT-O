@@ -307,6 +307,40 @@ function isValidImageRef(value: string): boolean {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
+/** CPF válido (dígitos verificadores). Retorna só os dígitos ou null. */
+function validCpfDigits(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const d = value.replace(/\D/g, "");
+  if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return null;
+  const check = (length: number) => {
+    let sum = 0;
+    for (let i = 0; i < length; i++) sum += Number(d[i]) * (length + 1 - i);
+    const rest = (sum * 10) % 11;
+    return (rest === 10 ? 0 : rest) === Number(d[length]);
+  };
+  return check(9) && check(10) ? d : null;
+}
+
+/**
+ * CPF na nota vindo do pedido (site ou PDV). Aceita cpfOnInvoice/cpf.
+ * Se pediu CPF na nota, o número precisa ser válido; sem pedir, nada é
+ * guardado. CPF é dado pessoal: nunca logar o valor.
+ */
+function parseCpfOnInvoice(
+  body: Record<string, unknown>
+): { ok: true; cpfOnInvoice: boolean; cpf?: string } | { ok: false } {
+  const rawCpf = body.cpf ?? body.cpfNaNota ?? body.cpf_on_invoice_number;
+  const wants =
+    body.cpfOnInvoice === true ||
+    body.cpf_on_invoice === true ||
+    body.precisaCpfNaNota === true ||
+    (typeof rawCpf === "string" && rawCpf.replace(/\D/g, "").length > 0);
+  if (!wants) return { ok: true, cpfOnInvoice: false };
+  const cpf = validCpfDigits(rawCpf);
+  if (!cpf) return { ok: false };
+  return { ok: true, cpfOnInvoice: true, cpf };
+}
+
 // Frete cobrado no checkout (fonte de verdade do servidor). A faixa de
 // frete do cabeçalho, quando a administração liga, reflete estes valores —
 // o admin edita só os textos/rótulos, nunca um valor divergente do cobrado.
@@ -1314,8 +1348,29 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
     if (!isPickup && !isRecord(addressRaw)) {
       return res.status(400).json({ error: "Endereço de entrega inválido." });
     }
+    const cpfParsed = parseCpfOnInvoice(body);
+    if (!cpfParsed.ok) {
+      return res.status(400).json({
+        error: "CPF inválido. Confira o número ou escolha não colocar CPF na nota.",
+      });
+    }
+    // Nome/telefone do cliente para a comanda (perfil; best-effort).
+    let customerName = "";
+    let customerPhone = "";
+    try {
+      const { data: profile } = await supabaseAdmin!
+        .from("customers").select("name, phone")
+        .eq("id", req.authUser!.id).maybeSingle();
+      customerName = cleanString(profile?.name, 120) || "";
+      customerPhone = cleanString(profile?.phone, 30) || "";
+    } catch { /* comanda sai sem nome/telefone */ }
     const addrIn = isRecord(addressRaw) ? addressRaw : {};
     const address = {
+      origin: "site" as const,
+      cpfOnInvoice: cpfParsed.cpfOnInvoice,
+      ...(cpfParsed.cpf ? { cpf: cpfParsed.cpf } : {}),
+      ...(customerName ? { customerName } : {}),
+      ...(customerPhone ? { customerPhone } : {}),
       street: cleanString(addrIn.street, 200),
       number:
         typeof addrIn.number === "string" || typeof addrIn.number === "number"
@@ -1577,6 +1632,12 @@ app.post(
       }
       const paid =
         body.paid === true || body.pago === true || body.pagoSimNao === true;
+      const cpfParsed = parseCpfOnInvoice(body);
+      if (!cpfParsed.ok) {
+        return res.status(400).json({
+          error: "CPF inválido. Confira o número ou escolha não colocar CPF na nota.",
+        });
+      }
 
       const addressRaw = isRecord(body.address) ? body.address : {};
       const address = {
@@ -1597,6 +1658,11 @@ app.post(
         note,
         channel: isDelivery ? "delivery" : "balcao",
         manual: true,
+        origin: "loja" as const,
+        cpfOnInvoice: cpfParsed.cpfOnInvoice,
+        ...(cpfParsed.cpf ? { cpf: cpfParsed.cpf } : {}),
+        createdByName: req.staffName || "Equipe da loja",
+        createdByRole: req.staffRole || undefined,
       };
       if (isDelivery && (!address.street || !address.city)) {
         return res.status(400).json({

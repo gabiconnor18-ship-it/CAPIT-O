@@ -3,6 +3,7 @@ import { useApp } from '../context/AppContext';
 import type { ManualOrderPayload, AdminChatConversation, ChatApiMessage, StaffRole } from '../supabase';
 import { STAFF_ROLE_LABEL } from '../supabase';
 import { TeamModule } from './TeamModule';
+import { formatCpf, isValidCpf, maskCpfInput, cpfDigits } from '../cpf';
 import {
   clientAdminChatList, clientAdminChatConversation,
   clientAdminChatReply, clientAdminChatMarkRead,
@@ -197,9 +198,37 @@ const customerPhone = (o: Order) => o.address?.customerPhone || '';
 const isPickup = (o: Order) => /retirada|balc/i.test(o.deliveryOption || '');
 const channelLabel = (o: Order) => o.deliveryOption || 'Loja online';
 
+/** Origem do pedido: site (checkout do cliente) x direto da loja (PDV).
+ *  Pedidos novos gravam address.origin; antigos são inferidos dos dados
+ *  que já existem (manual/canal = loja; cliente do site = site). */
+const orderOrigin = (o: Order): 'site' | 'loja' | null => {
+  if (o.address?.origin === 'site' || o.address?.origin === 'loja') return o.address.origin;
+  if (o.address?.manual || o.address?.channel) return 'loja';
+  if ((o.statusHistory || []).some(h => /manualmente no PDV/i.test(h.description || ''))) return 'loja';
+  if (o.customerId) return 'site';
+  if (o.address?.customerName) return 'loja';
+  return null;
+};
+const originLabel = (o: Order) =>
+  orderOrigin(o) === 'site' ? 'Pedido pelo site'
+  : orderOrigin(o) === 'loja' ? 'Pedido direto da loja'
+  : 'Origem não registrada';
+const OriginBadge: React.FC<{ order: Order }> = ({ order }) => {
+  const origin = orderOrigin(order);
+  return (
+    <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${origin === 'site' ? 'bg-sky-100 text-sky-800' : origin === 'loja' ? 'bg-orange-100 text-orange-800' : 'bg-gray-100 text-gray-500'}`}>
+      {origin === 'site' ? '🌐 Site' : origin === 'loja' ? '🏪 Direto da loja' : 'Origem ?'}
+    </span>
+  );
+};
+const cpfLine = (o: Order) =>
+  o.address?.cpfOnInvoice && o.address?.cpf
+    ? `CPF NA NOTA: ${formatCpf(o.address.cpf)}`
+    : 'Sem CPF na nota';
+
 function matchesSearch(o: Order, q: string) {
   if (!q.trim()) return true;
-  const hay = [o.id, o.paymentMethod, o.deliveryOption, orderAddress(o),
+  const hay = [o.id, o.paymentMethod, o.deliveryOption, originLabel(o), orderAddress(o),
     customerName(o), customerPhone(o), o.address?.note || '',
     ...(o.items || []).map(i => i.product.name)].join(' ').toLowerCase();
   return hay.includes(q.trim().toLowerCase());
@@ -656,79 +685,131 @@ function PrintCouponArea({ order, settings }: { order: Order | null; settings: P
   const copies = Math.min(3, Math.max(1, settings.copies || 1));
   const testOrder: Order = {
     id: 'TESTE', date: new Date().toLocaleString('pt-BR'),
-    items: [{ product: { id: 'teste', name: 'Produto de teste', price: 10, category: '', image: '', description: '', brand: '', stock: 1, rating: 0, code: 'TESTE', reviews: [], relatedProducts: [] } as Product, quantity: 2 }],
-    total: 20, status: 'Preparando', paymentMethod: 'Dinheiro',
+    items: [{ product: { id: 'teste', name: 'Produto de teste', price: 10, category: '', image: '', description: '', brand: 'Marca', stock: 1, rating: 0, code: 'TESTE-001', reviews: [], relatedProducts: [] } as Product, quantity: 2 }],
+    total: 20, status: 'Preparando', paymentMethod: 'Dinheiro', paymentStatus: 'paid',
     deliveryOption: 'Retirada na Loja',
-    address: { street: '', number: '', city: '', state: '', zipCode: '', customerName: 'Cliente Teste' },
+    address: { street: '', number: '', city: '', state: '', zipCode: '', customerName: 'Cliente Teste', customerPhone: '(11) 99999-9999', origin: 'loja', channel: 'balcao', manual: true, createdByName: 'Equipe da loja', cpfOnInvoice: false, note: 'Observação de teste' },
     trackingCode: '', statusHistory: [],
   };
   const o = order ?? testOrder;
   const items = o.items || [];
+  const itemsCount = items.reduce((a, i) => a + i.quantity, 0);
   const subtotal = o.subtotal ?? items.reduce((a, i) => a + itemPrice(i) * i.quantity, 0);
-  const line = '--------------------------------';
+  const origin = orderOrigin(o);
+  const paid = o.paymentStatus === 'paid' || o.pixConfirmed;
+  const paymentLabel = `${o.paymentMethod === 'OnDelivery' ? 'Pagar na entrega/retirada' : o.paymentMethod || 'Não informado'}${paid ? ' — PAGO ✓' : ' — A PAGAR'}`;
+  const fullAddress = orderAddress(o)
+    ? `${orderAddress(o)}${o.address?.complement ? ` - ${o.address.complement}` : ''}${o.address?.zipCode ? ` - CEP ${o.address.zipCode}` : ''}`
+    : '';
+  const line = '================================';
+  const thin = '--------------------------------';
+  const center = (text: string, size = fontSize, weight = 800) => (
+    <div style={{ textAlign: 'center', fontWeight: weight, fontSize: size, overflowWrap: 'anywhere' }}>{text}</div>
+  );
+  const divider = (ch = line) => <div style={{ textAlign: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }}>{ch}</div>;
   const row = (left: string, right: string, bold = false) => (
-    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontWeight: bold ? 700 : 400 }}>
+    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontWeight: bold ? 800 : 400 }}>
       <span>{left}</span><span style={{ whiteSpace: 'nowrap' }}>{right}</span>
     </div>
+  );
+  const originBanner = () => (
+    <div style={{ textAlign: 'center', fontWeight: 900, fontSize: fontSize + 3, border: '2px solid #000', padding: '1.5mm 1mm', margin: '2mm 0' }}>
+      {origin === 'site' ? '🌐 PEDIDO PELO SITE' : origin === 'loja' ? '🏪 PEDIDO DIRETO DA LOJA' : 'ORIGEM NÃO REGISTRADA'}
+    </div>
+  );
+  const cpfBanner = () => (
+    <div style={{ textAlign: 'center', fontWeight: 900, fontSize: fontSize + 2, border: o.address?.cpfOnInvoice && o.address?.cpf ? '2px solid #000' : '1px dashed #000', padding: '1.5mm 1mm', margin: '2mm 0' }}>
+      🧾 {cpfLine(o)}
+    </div>
+  );
+  const customerBlock = () => (
+    <>
+      {customerName(o) && <div>Cliente: <strong>{customerName(o)}</strong></div>}
+      {customerPhone(o) && <div>Telefone/WhatsApp: {customerPhone(o)}</div>}
+      {fullAddress && !isPickup(o) && <div>Endereço: <strong>{fullAddress}</strong></div>}
+      {isPickup(o) && <div>Entrega: <strong>RETIRADA NO BALCÃO</strong></div>}
+      {!isPickup(o) && <div>Entrega: <strong>{(o.deliveryOption || 'DELIVERY').toUpperCase()}</strong></div>}
+    </>
   );
   const coupon = (copy: number) => (
     <div key={copy} className="print-coupon" style={{ width, fontSize, fontFamily: "'Courier New', monospace", color: '#000', lineHeight: 1.45, padding: '2mm' }}>
       {settings.showStoreName && (
-        <div style={{ textAlign: 'center', fontWeight: 800, fontSize: fontSize + 3 }}>
-          CAPITÃO EMBALAGENS
-          <div style={{ fontWeight: 400, fontSize: fontSize - 1 }}>Artigos de Papelaria e Embalagens Premium</div>
-        </div>
+        <>
+          {center('CAPITÃO EMBALAGENS', fontSize + 4, 900)}
+          {center('Artigos de Papelaria e Embalagens Premium', fontSize - 1, 400)}
+        </>
       )}
-      <div style={{ textAlign: 'center' }}>{line}</div>
-      <div style={{ textAlign: 'center', fontWeight: 800 }}>
-        {order ? `PEDIDO ${orderNumber(o)}` : 'CUPOM DE TESTE'}
-      </div>
-      <div>Data: {o.date}</div>
-      <div>Tipo: {channelLabel(o)}</div>
-      {customerName(o) && <div>Cliente: {customerName(o)}</div>}
-      {customerPhone(o) && <div>Telefone: {customerPhone(o)}</div>}
-      {orderAddress(o) && <div>Endereço: {orderAddress(o)}{o.address?.complement ? ` - ${o.address.complement}` : ''}{o.address?.zipCode ? ` - CEP ${o.address.zipCode}` : ''}</div>}
-      <div style={{ textAlign: 'center' }}>{line}</div>
+      {divider()}
+      {center(order ? `CUPOM — PEDIDO ${orderNumber(o)}` : 'CUPOM DE TESTE', fontSize + 2)}
+      <div>Data/hora: {o.date}</div>
+      <div>Status: {o.status === 'Enviado' ? 'Saiu para entregar' : o.status}</div>
+      {originBanner()}
+      {customerBlock()}
+      {o.address?.createdByName && <div>Atendente: {o.address.createdByName}</div>}
+      {divider(thin)}
+      {center(`ITENS (${itemsCount})`, fontSize + 1)}
       {items.map((item, i) => (
-        <div key={i}>
-          <div>{item.quantity}x {item.product.name}</div>
-          {row(`  ${fmtBRL(itemPrice(item))} un.`, fmtBRL(itemPrice(item) * item.quantity))}
+        <div key={i} style={{ marginBottom: '1mm' }}>
+          <div><strong>{i + 1}. {item.quantity}x {item.product.name}</strong></div>
+          {(item.product.code || item.product.brand) && (
+            <div style={{ paddingLeft: '4mm' }}>
+              {item.product.code ? `Cód.: ${item.product.code}` : ''}{item.product.code && item.product.brand ? ' • ' : ''}{item.product.brand || ''}
+            </div>
+          )}
+          {row(`   ${fmtBRL(itemPrice(item))} un.`, fmtBRL(itemPrice(item) * item.quantity))}
         </div>
       ))}
-      <div style={{ textAlign: 'center' }}>{line}</div>
+      {divider(thin)}
       {row('Subtotal', fmtBRL(subtotal))}
       {!!o.shippingCost && row('Frete', fmtBRL(o.shippingCost))}
       {!!o.couponDiscount && row(`Cupom ${o.couponCode || ''}`, `- ${fmtBRL(o.couponDiscount)}`)}
+      {!!o.cashbackUsed && row('Cashback usado', `- ${fmtBRL(o.cashbackUsed)}`)}
       {row('TOTAL', fmtBRL(o.total), true)}
-      <div>Pagamento: {o.paymentMethod || 'Não informado'}{o.paymentStatus === 'paid' || o.pixConfirmed ? ' (pago)' : ''}</div>
-      {o.address?.note && <div>Obs.: {o.address.note}</div>}
-      <div style={{ textAlign: 'center' }}>{line}</div>
-      {settings.footerText && <div style={{ textAlign: 'center' }}>{settings.footerText}</div>}
-      {copies > 1 && <div style={{ textAlign: 'center' }}>Via {copy + 1} de {copies}</div>}
+      <div>Pagamento: <strong>{paymentLabel}</strong></div>
+      {cpfBanner()}
+      {o.address?.note && <div style={{ fontWeight: 800 }}>OBS.: {o.address.note}</div>}
+      {divider()}
+      {settings.footerText && center(settings.footerText, fontSize, 400)}
+      {copies > 1 && center(`Via ${copy + 1} de ${copies}`, fontSize - 1, 400)}
     </div>
   );
   const comanda = (copy: number) => (
     <div key={`comanda-${copy}`} className="print-coupon" style={{ width, fontSize: fontSize + 1, fontFamily: "'Courier New', monospace", color: '#000', lineHeight: 1.5, padding: '2mm' }}>
-      <div style={{ textAlign: 'center', fontWeight: 800, fontSize: fontSize + 10 }}>
-        {order ? orderNumber(o) : 'TESTE'}
-      </div>
-      <div style={{ textAlign: 'center', fontWeight: 800, fontSize: fontSize + 3 }}>
-        COMANDA — {/retirada|balc/i.test(o.deliveryOption || '') ? 'BALCÃO' : 'DELIVERY'}
-      </div>
-      <div>{o.date}</div>
-      {customerName(o) && <div>Cliente: <strong>{customerName(o)}</strong></div>}
-      {customerPhone(o) && <div>Telefone: {customerPhone(o)}</div>}
-      {orderAddress(o) && <div>Endereço: {orderAddress(o)}{o.address?.complement ? ` - ${o.address.complement}` : ''}</div>}
-      <div style={{ textAlign: 'center' }}>{line}</div>
+      {settings.showStoreName && center('CAPITÃO EMBALAGENS', fontSize + 2, 900)}
+      {center(order ? orderNumber(o) : 'TESTE', fontSize + 12, 900)}
+      {center(`COMANDA — ${isPickup(o) ? 'BALCÃO / RETIRADA' : 'DELIVERY'}`, fontSize + 3, 900)}
+      {originBanner()}
+      <div>Data/hora: {o.date}</div>
+      <div>Status: {o.status === 'Enviado' ? 'Saiu para entregar' : o.status}</div>
+      {customerBlock()}
+      {o.address?.createdByName && <div>Atendente: <strong>{o.address.createdByName}</strong></div>}
+      {divider()}
+      {center(`SEPARAR — ${itemsCount} ${itemsCount === 1 ? 'ITEM' : 'ITENS'}`, fontSize + 2, 900)}
+      {divider(thin)}
       {items.map((item, i) => (
-        <div key={i} style={{ fontWeight: 800, fontSize: fontSize + 3 }}>
-          {item.quantity}x {item.product.name}
+        <div key={i} style={{ marginBottom: '2mm' }}>
+          <div style={{ fontWeight: 900, fontSize: fontSize + 4 }}>
+            {i + 1}. {item.quantity}x {item.product.name}
+          </div>
+          {(item.product.code || item.product.brand) && (
+            <div style={{ paddingLeft: '5mm' }}>
+              {item.product.code ? `Cód.: ${item.product.code}` : ''}{item.product.code && item.product.brand ? ' • ' : ''}{item.product.brand || ''}
+            </div>
+          )}
+          <div style={{ paddingLeft: '5mm' }}>{fmtBRL(itemPrice(item))} un. = {fmtBRL(itemPrice(item) * item.quantity)}</div>
         </div>
       ))}
-      <div style={{ textAlign: 'center' }}>{line}</div>
-      {o.address?.note && <div style={{ fontWeight: 800 }}>OBS.: {o.address.note}</div>}
-      <div>Pagamento: {o.paymentMethod || 'Não informado'}{o.paymentStatus === 'paid' || o.pixConfirmed ? ' (pago)' : ''} — Total {fmtBRL(o.total)}</div>
-      {copies > 1 && <div style={{ textAlign: 'center' }}>Via {copy + 1} de {copies}</div>}
+      {divider()}
+      {o.address?.note && (
+        <div style={{ fontWeight: 900, fontSize: fontSize + 2, border: '2px solid #000', padding: '1.5mm', margin: '2mm 0' }}>
+          ⚠️ OBS.: {o.address.note}
+        </div>
+      )}
+      <div>Pagamento: <strong>{paymentLabel}</strong></div>
+      {row('TOTAL DO PEDIDO', fmtBRL(o.total), true)}
+      {cpfBanner()}
+      {settings.footerText && center(settings.footerText, fontSize, 400)}
+      {copies > 1 && center(`Via ${copy + 1} de ${copies}`, fontSize - 1, 400)}
     </div>
   );
   const mode = settings.printMode || 'ambos';
@@ -951,6 +1032,8 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
   const [zipCode, setZipCode] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<string>('Dinheiro');
   const [paid, setPaid] = useState(false);
+  const [cpfOnInvoice, setCpfOnInvoice] = useState(false);
+  const [cpfInput, setCpfInput] = useState('');
   const [note, setNote] = useState('');
   const [productSearch, setProductSearch] = useState('');
   const [quantities, setQuantities] = useState<Record<string, number>>({});
@@ -1001,6 +1084,10 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
       setError('Adicione pelo menos um produto ao pedido.');
       return;
     }
+    if (cpfOnInvoice && !isValidCpf(cpfInput)) {
+      setError('CPF inválido. Confira o número ou escolha "Não" em CPF na nota.');
+      return;
+    }
     setSaving(true);
     try {
       const order = await addManualOrder({
@@ -1014,6 +1101,8 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
         },
         paymentMethod,
         paid,
+        cpfOnInvoice,
+        cpf: cpfOnInvoice ? cpfDigits(cpfInput) : undefined,
         note: note.trim(),
         items: selected.map(i => ({ productId: i.product.id, quantity: i.quantity })),
       });
@@ -1241,6 +1330,27 @@ function NewOrderForm({ initialChannel, products, addManualOrder, onClose, onCre
                 Ainda não pagou
               </button>
             </div>
+            <div className="mt-4">
+              <p className={labelClass}>Precisa de CPF na nota?</p>
+              <div className="grid grid-cols-2 gap-2">
+                <button type="button" onClick={() => setCpfOnInvoice(true)}
+                  className={`py-2.5 rounded-xl text-xs font-extrabold cursor-pointer ${cpfOnInvoice ? 'bg-[#0B3D91] text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
+                  🧾 Sim, colocar CPF
+                </button>
+                <button type="button" onClick={() => setCpfOnInvoice(false)}
+                  className={`py-2.5 rounded-xl text-xs font-extrabold cursor-pointer ${!cpfOnInvoice ? 'bg-[#0B3D91] text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
+                  Não precisa
+                </button>
+              </div>
+              {cpfOnInvoice && (
+                <div className="mt-3">
+                  <label className={labelClass} htmlFor="manual-cpf">CPF para a nota</label>
+                  <input id="manual-cpf" value={cpfInput}
+                    onChange={e => setCpfInput(maskCpfInput(e.target.value))}
+                    placeholder="000.000.000-00" className={inputClass} inputMode="numeric" autoComplete="off" />
+                </div>
+              )}
+            </div>
             <div className="mt-3">
               <label className={labelClass} htmlFor="manual-note">Observação (opcional)</label>
               <input id="manual-note" value={note} onChange={e => setNote(e.target.value)}
@@ -1299,6 +1409,7 @@ const OrderCard: React.FC<{
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-black text-gray-900">{orderNumber(order)}</span>
+            <OriginBadge order={order} />
             <span className="bg-[#0B3D91] text-white text-[9px] font-black px-1.5 py-0.5 rounded uppercase">{channelLabel(order)}</span>
             <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${statusBadge[order.status]}`}>{order.status === 'Enviado' ? 'Saiu para entregar' : order.status === 'Entregue' ? 'Concluído' : 'Preparando'}</span>
             {order.paymentMethod === 'PIX' && (
@@ -1379,6 +1490,8 @@ const OrderCard: React.FC<{
               <span>Valor total:</span>
               <span className="text-[#0B3D91]">{fmtBRL(order.total)}</span>
             </div>
+            <p className="text-gray-500">Origem: <strong>{originLabel(order)}</strong>{order.address?.createdByName ? <> • Cadastrado por <strong>{order.address.createdByName}</strong></> : null}</p>
+            <p className={order.address?.cpfOnInvoice && order.address?.cpf ? 'text-gray-900 font-extrabold' : 'text-gray-500'}>🧾 {cpfLine(order)}</p>
             {order.address?.note && <p className="text-gray-500">Observação: <strong>{order.address.note}</strong></p>}
             {order.couponCode && <p className="text-gray-500">Cupom usado: <strong>{order.couponCode}</strong></p>}
             {order.trackingCode && <p className="text-gray-500">Rastreio: <span className="font-mono">{order.trackingCode}</span></p>}
@@ -1503,6 +1616,7 @@ function HistoryModule({ orders, period, setPeriod, stats, onPrintOrder }: {
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-black text-gray-900">{orderNumber(o)}</span>
+                      <OriginBadge order={o} />
                       <span className="bg-[#0B3D91] text-white text-[9px] font-black px-1.5 py-0.5 rounded uppercase">{channelLabel(o)}</span>
                       <span className="bg-gray-100 text-gray-600 text-[9px] font-black px-1.5 py-0.5 rounded uppercase">{STATUS_LABEL[o.status]}</span>
                     </div>

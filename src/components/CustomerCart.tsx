@@ -8,6 +8,7 @@ import {
 import { Coupon } from '../types';
 import { clientGetPaymentConfig } from '../supabase';
 import { AddressForm, formatAddress } from './AddressForm';
+import { isValidCpf, maskCpfInput, cpfDigits } from '../cpf';
 
 interface CustomerCartProps {
   onBackToShopping: () => void;
@@ -44,6 +45,10 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
   const [pixEnabled, setPixEnabled] = useState<boolean>(false);
   const [pixConfigLoaded, setPixConfigLoaded] = useState<boolean>(false);
   const [orderError, setOrderError] = useState("");
+  // CPF na nota (opcional)
+  const [cpfOnInvoice, setCpfOnInvoice] = useState(false);
+  const [cpfInput, setCpfInput] = useState("");
+  const [cpfError, setCpfError] = useState("");
   const [placingOrder, setPlacingOrder] = useState(false);
   const [checkingPix, setCheckingPix] = useState(false);
   
@@ -209,13 +214,19 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
       setShowAddressForm(true);
       return;
     }
+    if (cpfOnInvoice && !isValidCpf(cpfInput)) {
+      setCpfError("CPF inválido. Confira o número ou escolha \"Não\" para seguir sem CPF na nota.");
+      return;
+    }
+    setCpfError("");
     setPlacingOrder(true);
     try {
       const order = await placeOrder(
         paymentMethod,
         deliveryOption,
         selectedAddressId,
-        appliedCoupon?.code || null
+        appliedCoupon?.code || null,
+        { cpfOnInvoice, cpf: cpfOnInvoice ? cpfDigits(cpfInput) : undefined }
       );
       setPlacedOrder(order);
       const expiresAt = order.pixExpiresAt ? Date.parse(order.pixExpiresAt) : NaN;
@@ -663,6 +674,50 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                     </div>
                   )}
                 </div>
+              </div>
+
+              {/* 4. CPF na nota */}
+              <div className="bg-white dark:bg-gray-800 rounded-3xl p-4 border border-slate-100 dark:border-gray-700 shadow-xs space-y-3">
+                <h3 className="text-sm font-semibold text-gray-900 dark:text-white tracking-tight flex items-center gap-1.5">
+                  <span className="text-lg">🧾</span>
+                  Precisa de CPF na nota?
+                </h3>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => { setCpfOnInvoice(true); setCpfError(""); }}
+                    className={`py-2.5 rounded-xl border font-bold text-xs cursor-pointer transition-all ${cpfOnInvoice ? 'border-[#1565C0] bg-[#1565C0] text-white' : 'border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:border-gray-300'}`}
+                  >
+                    Sim, colocar meu CPF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setCpfOnInvoice(false); setCpfError(""); }}
+                    className={`py-2.5 rounded-xl border font-bold text-xs cursor-pointer transition-all ${!cpfOnInvoice ? 'border-[#1565C0] bg-[#1565C0] text-white' : 'border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:border-gray-300'}`}
+                  >
+                    Não precisa
+                  </button>
+                </div>
+                {cpfOnInvoice && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="checkout-cpf" className="block text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                      CPF para a nota
+                    </label>
+                    <input
+                      id="checkout-cpf"
+                      value={cpfInput}
+                      onChange={e => { setCpfInput(maskCpfInput(e.target.value)); setCpfError(""); }}
+                      placeholder="000.000.000-00"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      className="w-full bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-3 text-sm font-semibold text-gray-900 dark:text-white placeholder:text-gray-400 outline-none focus:border-[#1565C0]"
+                    />
+                    <p className="text-[10px] text-gray-500 dark:text-gray-400">Usado só para emitir a nota do seu pedido.</p>
+                  </div>
+                )}
+                {cpfError && (
+                  <p className="text-[11px] text-red-600 dark:text-red-400 font-bold bg-red-50 dark:bg-red-950/20 border border-red-100 dark:border-red-900/40 rounded-xl p-2.5">{cpfError}</p>
+                )}
               </div>
             </div>
 

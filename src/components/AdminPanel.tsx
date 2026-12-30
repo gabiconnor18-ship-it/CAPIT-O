@@ -2088,6 +2088,13 @@ function SettingsModule() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [whatsappInput, setWhatsappInput] = useState('');
+  const [whatsappCurrent, setWhatsappCurrent] = useState<string | null>(null);
+  const [whatsappDisplay, setWhatsappDisplay] = useState<string | null>(null);
+  const [whatsappIsDefault, setWhatsappIsDefault] = useState(true);
+  const [savingWhatsapp, setSavingWhatsapp] = useState(false);
+  const [whatsappError, setWhatsappError] = useState('');
+  const [whatsappSuccess, setWhatsappSuccess] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -2100,6 +2107,10 @@ function SettingsModule() {
         setLocalDeliveryText(data.shippingBanner.localDeliveryText);
         setCarrierText(data.shippingBanner.carrierText);
         setShipping(data.shippingBanner.shipping);
+        setWhatsappCurrent(data.whatsappNumber);
+        setWhatsappDisplay(data.whatsappDisplay);
+        setWhatsappIsDefault(data.whatsappIsDefault);
+        setWhatsappInput(data.whatsappDisplay || '');
       })
       .catch(err => { if (!cancelled) setError(err?.message || 'Não foi possível carregar as configurações.'); })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -2117,10 +2128,12 @@ function SettingsModule() {
     setSaving(true);
     try {
       const data = await clientAdminUpdateStoreSettings({
-        enabled,
-        pickupText: pickupText.trim(),
-        localDeliveryText: localDeliveryText.trim(),
-        carrierText: carrierText.trim(),
+        shippingBanner: {
+          enabled,
+          pickupText: pickupText.trim(),
+          localDeliveryText: localDeliveryText.trim(),
+          carrierText: carrierText.trim(),
+        },
       });
       setAvailable(data.available);
       setEnabled(data.shippingBanner.enabled);
@@ -2133,6 +2146,27 @@ function SettingsModule() {
       setError(err?.message || 'Não foi possível salvar. Tente novamente.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const saveWhatsapp = async (value: string | null) => {
+    setWhatsappError(''); setWhatsappSuccess('');
+    setSavingWhatsapp(true);
+    try {
+      const data = await clientAdminUpdateStoreSettings({ whatsappNumber: value });
+      setAvailable(data.available);
+      setWhatsappCurrent(data.whatsappNumber);
+      setWhatsappDisplay(data.whatsappDisplay);
+      setWhatsappIsDefault(data.whatsappIsDefault);
+      setWhatsappInput(data.whatsappDisplay || '');
+      await refreshStoreSettings();
+      setWhatsappSuccess(data.whatsappNumber
+        ? `WhatsApp da loja atualizado para ${data.whatsappDisplay}.`
+        : 'WhatsApp removido: o botão e o link sumiram da loja.');
+    } catch (err: any) {
+      setWhatsappError(err?.message || 'Não foi possível salvar o WhatsApp. Tente novamente.');
+    } finally {
+      setSavingWhatsapp(false);
     }
   };
 
@@ -2219,6 +2253,68 @@ function SettingsModule() {
         >
           {saving ? 'Salvando…' : 'Salvar configurações'}
         </button>
+      </div>
+
+      <div className={cardClass}>
+        <h3 className="text-sm font-extrabold text-gray-900 flex items-center gap-2">
+          <MessageCircle className="w-4 h-4 text-emerald-500" /> WhatsApp da loja
+        </h3>
+        <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+          Número que o cliente vê no botão flutuante, no atendimento, no perfil e no rodapé da loja.
+          {whatsappCurrent
+            ? <> Hoje está <strong>{whatsappDisplay}</strong>{whatsappIsDefault ? ' (número padrão; ainda não foi salvo aqui)' : ''}.</>
+            : <> Hoje está <strong>removido</strong>: nenhum botão ou link de WhatsApp aparece na loja.</>}
+          {' '}Troque o número e salve, ou remova para esconder. Enquanto nada for salvo aqui,
+          a loja usa o número padrão (11) 96379-3101.
+        </p>
+
+        {!available && (
+          <div className="mt-4 flex gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <p>
+              Configurações ainda não ativadas no banco. Execute o arquivo
+              <strong> STORE_SETTINGS.sql</strong> no SQL Editor do Supabase para poder
+              trocar ou remover — até lá, vale o número padrão.
+            </p>
+          </div>
+        )}
+
+        <label className="block mt-4 max-w-sm">
+          <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Número com DDD</span>
+          <input
+            value={whatsappInput}
+            onChange={e => setWhatsappInput(e.target.value)}
+            inputMode="tel"
+            placeholder="(11) 96379-3101"
+            maxLength={20}
+            className={`${inputClass} mt-1`}
+          />
+          <span className="text-[11px] text-gray-400">DDD + 8 ou 9 dígitos. Deixar vazio e salvar também remove.</span>
+        </label>
+
+        {whatsappError && <p className="mt-4 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-bold text-red-700">{whatsappError}</p>}
+        {whatsappSuccess && <p className="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-bold text-emerald-700">{whatsappSuccess}</p>}
+
+        <div className="mt-5 flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={() => saveWhatsapp(whatsappInput.trim() ? whatsappInput : null)}
+            disabled={savingWhatsapp || !available}
+            className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-extrabold px-6 py-3 rounded-xl text-sm cursor-pointer transition-colors"
+          >
+            {savingWhatsapp ? 'Salvando…' : 'Salvar WhatsApp'}
+          </button>
+          {whatsappCurrent && (
+            <button
+              type="button"
+              onClick={() => saveWhatsapp(null)}
+              disabled={savingWhatsapp || !available}
+              className="bg-white hover:bg-red-50 disabled:opacity-40 text-red-700 border border-red-300 font-extrabold px-6 py-3 rounded-xl text-sm cursor-pointer transition-colors"
+            >
+              Remover WhatsApp da loja
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

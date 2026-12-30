@@ -46,6 +46,7 @@ import {
   clientGetStoreSettings,
   ChatApiMessage
 } from '../supabase';
+import { STORE_WHATSAPP_MESSAGE, STORE_WHATSAPP_NUMBER } from '../storeContact';
 
 interface AppContextType {
   products: Product[];
@@ -211,8 +212,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const data = await clientGetStoreSettings();
       setShippingBanner(data.shippingBanner);
+      // WhatsApp configurado no admin; removido lá = some da loja.
+      setWhatsappNumber(data.whatsappNumber ?? '');
     } catch {
       setShippingBanner(DEFAULT_SHIPPING_BANNER);
+      // Sem API, mantém o número padrão já exibido.
     }
   };
   
@@ -269,19 +273,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isLogged, setIsLogged] = useState<boolean>(false);
   const [authReady, setAuthReady] = useState<boolean>(!isSupabaseConfigured);
 
-  // WhatsApp store configurations
-  const [whatsappNumber, setWhatsappNumber] = useState<string>(() => {
-    const saved = plainLocalStorageValue('capi_whatsapp_number', "");
-    // Número de exemplo antigo: nunca exibir como contato da loja.
-    return saved.replace(/\D/g, '') === '5511987654321' ? '' : saved;
-  });
-  
-  const [whatsappMessage, setWhatsappMessage] = useState<string>(() =>
-    plainLocalStorageValue(
-      'capi_whatsapp_message',
-      "Olá! Gostaria de tirar uma dúvida sobre embalagens e produtos na Capitão Embalagens."
-    )
-  );
+  // WhatsApp da loja: começa no número oficial padrão e é substituído
+  // pelo configurado no admin (Configurações da loja) ao carregar as
+  // configurações; removido no admin = '' e o botão/link some.
+  // Valor antigo salvo no aparelho não é mais usado.
+  const [whatsappNumber, setWhatsappNumber] = useState<string>(STORE_WHATSAPP_NUMBER);
+
+  const [whatsappMessage, setWhatsappMessage] = useState<string>(STORE_WHATSAPP_MESSAGE);
 
   // Persistência local em texto puro, só do não sensível. (localStorage não
   // é cofre: nada de pedidos/perfil/cupons/chat aqui.)
@@ -297,10 +295,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       document.documentElement.classList.remove('dark');
     }
   }, [activeTheme]);
-  useEffect(() => { localStorage.setItem('capi_whatsapp_number', whatsappNumber); }, [whatsappNumber]);
-  useEffect(() => { localStorage.setItem('capi_whatsapp_message', whatsappMessage); }, [whatsappMessage]);
-
-  // Configurações exibidas ao cliente (faixa de frete).
+  // Configurações exibidas ao cliente (faixa de frete e WhatsApp).
   useEffect(() => { void refreshStoreSettings(); }, []);
 
   // Catálogo: só o banco. Vazio = nenhum produto real cadastrado ainda.

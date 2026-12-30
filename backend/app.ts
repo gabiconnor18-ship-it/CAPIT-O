@@ -624,37 +624,163 @@ async function readShippingBanner(): Promise<{
   }
 }
 
-// Público: só o que é exibido (faixa desligada = text null).
+// ---------------------------------------------------------------------------
+// WhatsApp oficial da loja (store_settings.whatsapp_number).
+// Padrão no código: 5511963793101 (informado pelo Gleison em 2026-12-29).
+// Sem tabela ou sem linha, a loja usa o padrão. O admin pode TROCAR o
+// número ou REMOVER (valor null gravado): removido = botão/link some.
+// ---------------------------------------------------------------------------
+const WHATSAPP_NUMBER_KEY = "whatsapp_number";
+const DEFAULT_WHATSAPP_NUMBER = "5511963793101";
+
+/** Valida/normaliza número brasileiro. Vazio/null = remover. */
+function parseWhatsappNumber(
+  raw: unknown
+): { number: string | null } | { error: string } {
+  if (raw === null || raw === undefined) return { number: null };
+  if (typeof raw !== "string") return { error: "Número de WhatsApp inválido." };
+  const digits = raw.replace(/\D/g, "");
+  if (!digits) return { number: null };
+  const national =
+    digits.startsWith("55") && (digits.length === 12 || digits.length === 13)
+      ? digits.slice(2)
+      : digits;
+  if (national.length !== 10 && national.length !== 11) {
+    return { error: "Informe o WhatsApp com DDD + 8 ou 9 dígitos (ex.: 11 96379-3101), ou deixe vazio para remover." };
+  }
+  const ddd = Number(national.slice(0, 2));
+  const subscriber = national.slice(2);
+  if (ddd < 11 || ddd > 99 || (subscriber.length === 9 && !subscriber.startsWith("9"))) {
+    return { error: "Número de WhatsApp inválido: confira o DDD e o número." };
+  }
+  return { number: `55${national}` };
+}
+
+function formatWhatsappDisplay(number: string): string {
+  const national = number.startsWith("55") ? number.slice(2) : number;
+  const ddd = national.slice(0, 2);
+  const subscriber = national.slice(2);
+  const cut = subscriber.length - 4;
+  return `(${ddd}) ${subscriber.slice(0, cut)}-${subscriber.slice(cut)}`;
+}
+
+async function readWhatsappNumber(): Promise<{
+  number: string | null;
+  available: boolean;
+  isDefault: boolean;
+}> {
+  if (!supabaseAdmin) {
+    return { number: DEFAULT_WHATSAPP_NUMBER, available: false, isDefault: true };
+  }
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("store_settings")
+      .select("value")
+      .eq("key", WHATSAPP_NUMBER_KEY)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) {
+      return { number: DEFAULT_WHATSAPP_NUMBER, available: true, isDefault: true };
+    }
+    const raw = isRecord(data.value) ? data.value.number : data.value;
+    const parsed = parseWhatsappNumber(raw);
+    if ("error" in parsed) {
+      console.error("store_settings.whatsapp_number inválido:", parsed.error);
+      return { number: DEFAULT_WHATSAPP_NUMBER, available: true, isDefault: true };
+    }
+    return { number: parsed.number, available: true, isDefault: false };
+  } catch (err) {
+    if (!isMissingStoreSettingsTable(err)) {
+      console.error("Erro ao ler store_settings.whatsapp_number:", err);
+    }
+    return { number: DEFAULT_WHATSAPP_NUMBER, available: false, isDefault: true };
+  }
+}
+
+function whatsappPayload(w: { number: string | null; isDefault: boolean }) {
+  return {
+    whatsappNumber: w.number,
+    whatsappDisplay: w.number ? formatWhatsappDisplay(w.number) : null,
+    whatsappIsDefault: w.isDefault,
+  };
+}
+
+// Público: só o que é exibido (faixa desligada = text null; WhatsApp
+// removido = whatsappNumber null e o botão/link some da loja).
 app.get("/api/store-settings", rateLimit(60, "store-settings"), async (_req, res) => {
-  const { settings, available } = await readShippingBanner();
-  return res.json({ shippingBanner: shippingBannerPayload(settings), available });
+  const [{ settings, available }, whatsapp] = await Promise.all([
+    readShippingBanner(),
+    readWhatsappNumber(),
+  ]);
+  return res.json({
+    shippingBanner: shippingBannerPayload(settings),
+    ...whatsappPayload(whatsapp),
+    available: available && whatsapp.available,
+  });
 });
 
 // Admin: configuração completa para o painel de Configurações da loja.
 app.get("/api/admin/store-settings", ...adminOnly, rateLimit(60, "admin-store-settings"), async (_req, res) => {
-  const { settings, available } = await readShippingBanner();
-  return res.json({ shippingBanner: shippingBannerPayload(settings), available });
+  const [{ settings, available }, whatsapp] = await Promise.all([
+    readShippingBanner(),
+    readWhatsappNumber(),
+  ]);
+  return res.json({
+    shippingBanner: shippingBannerPayload(settings),
+    ...whatsappPayload(whatsapp),
+    available: available && whatsapp.available,
+  });
 });
 
 app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-settings"), async (req, res) => {
   const body = isRecord(req.body) ? req.body : {};
-  const parsed = parseShippingBanner(body.shippingBanner ?? body);
-  if ("error" in parsed) return res.status(400).json({ error: parsed.error });
+  const hasBanner = body.shippingBanner !== undefined || body.enabled !== undefined;
+  const hasWhatsapp = body.whatsappNumber !== undefined;
+  if (!hasBanner && !hasWhatsapp) {
+    return res.status(400).json({ error: "Nada para salvar nas configurações da loja." });
+  }
+  const parsedBanner = hasBanner
+    ? parseShippingBanner(body.shippingBanner ?? body)
+    : null;
+  if (parsedBanner && "error" in parsedBanner) {
+    return res.status(400).json({ error: parsedBanner.error });
+  }
+  const parsedWhatsapp = hasWhatsapp
+    ? parseWhatsappNumber(body.whatsappNumber)
+    : null;
+  if (parsedWhatsapp && "error" in parsedWhatsapp) {
+    return res.status(400).json({ error: parsedWhatsapp.error });
+  }
   try {
+    const now = new Date().toISOString();
+    const rows: Array<Record<string, unknown>> = [];
+    if (parsedBanner && "settings" in parsedBanner) {
+      rows.push({
+        key: SHIPPING_BANNER_KEY,
+        value: parsedBanner.settings,
+        updated_at: now,
+        updated_by: req.authUser!.id,
+      });
+    }
+    if (parsedWhatsapp && "number" in parsedWhatsapp) {
+      rows.push({
+        key: WHATSAPP_NUMBER_KEY,
+        value: { number: parsedWhatsapp.number },
+        updated_at: now,
+        updated_by: req.authUser!.id,
+      });
+    }
     const { error } = await supabaseAdmin!
       .from("store_settings")
-      .upsert(
-        {
-          key: SHIPPING_BANNER_KEY,
-          value: parsed.settings,
-          updated_at: new Date().toISOString(),
-          updated_by: req.authUser!.id,
-        },
-        { onConflict: "key" }
-      );
+      .upsert(rows, { onConflict: "key" });
     if (error) throw error;
+    const [{ settings }, whatsapp] = await Promise.all([
+      readShippingBanner(),
+      readWhatsappNumber(),
+    ]);
     return res.json({
-      shippingBanner: shippingBannerPayload(parsed.settings),
+      shippingBanner: shippingBannerPayload(settings),
+      ...whatsappPayload(whatsapp),
       available: true,
     });
   } catch (error) {
@@ -1951,7 +2077,12 @@ app.post("/api/chat", rateLimit(10, "chat"), async (req, res) => {
 
   if (aiClient) {
     try {
+      const whatsapp = await readWhatsappNumber();
+      const whatsappLine = whatsapp.number
+        ? `- WhatsApp oficial da loja: ${formatWhatsappDisplay(whatsapp.number)} (https://wa.me/${whatsapp.number}). Pode passar esse número quando pedirem contato; nunca invente outro telefone, endereço ou horário.`
+        : `- A loja não publica WhatsApp no momento: não invente telefone, endereço ou horário.`;
       const systemInstruction = `Você é o Capitão Capião, a capivara mascote e assistente virtual da Capitão Embalagens, loja de artigos de papelaria e embalagens.
+${whatsappLine}
 
 Seu tom é extremamente acolhedor, profissional, alegre e ligeiramente carismático (você pode fazer trocadilhos saudáveis com capivaras ou papelaria de vez em quando, mas sempre focando em resolver o problema do cliente de maneira clara, objetiva e em português do Brasil).
 
@@ -2002,7 +2133,8 @@ Responda à mensagem do usuário respeitando este contexto de forma concisa (má
   }
 
   // Fallback inteligente baseado em regras (sem IA configurada ou IA fora):
-  // resposta útil e honesta, sem inventar WhatsApp, prazo, endereço ou produto.
+  // resposta útil e honesta, sem inventar prazo, endereço ou produto.
+  // WhatsApp oficial informado pelo Gleison em 2026-12-29.
   const txt = message
     .toLowerCase()
     .normalize("NFD")
@@ -2031,8 +2163,10 @@ Responda à mensagem do usuário respeitando este contexto de forma concisa (má
     reply =
       "Para troca ou devolução, fale com a loja com o número do pedido em mãos — a equipe confirma as condições do seu caso. Não finalize uma nova compra antes dessa confirmação.";
   } else if (/(horario|endereco|onde fica|loja fisica|telefone|whatsapp|contato|atendente|humano)/.test(txt)) {
-    reply =
-      "Este atendimento online ajuda com catálogo, entrega, pagamento, cupom e cashback. Horário, endereço de retirada e canais diretos são os informados pela loja no checkout e na sua conta — não tenho um número ou endereço confirmado para te passar aqui.";
+    const whatsapp = await readWhatsappNumber();
+    reply = whatsapp.number
+      ? `Você pode falar com a loja pelo WhatsApp ${formatWhatsappDisplay(whatsapp.number)}: https://wa.me/${whatsapp.number}. Este atendimento online também ajuda com catálogo, entrega, pagamento, cupom e cashback. Horário e endereço de retirada são os informados pela loja no checkout e na sua conta.`
+      : "Este atendimento online ajuda com catálogo, entrega, pagamento, cupom e cashback. Horário e endereço de retirada são os informados pela loja no checkout e na sua conta.";
   } else if (/(obrigad|valeu|agradec)/.test(txt)) {
     reply = "Por nada! Se precisar de mais alguma coisa sobre produtos, entrega ou pagamento, é só perguntar.";
   }

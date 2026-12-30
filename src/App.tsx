@@ -7,6 +7,7 @@ import { CustomerCart } from './components/CustomerCart';
 import { CustomerProfile } from './components/CustomerProfile';
 import { ExtraFeatures } from './components/ExtraFeatures';
 import { Product } from './types';
+import { formatWhatsappDisplay, whatsappUrl } from './storeContact';
 import { 
   Smartphone, Monitor, ShieldCheck, UserCheck, LogIn, Lock, 
   HelpCircle, MessageCircle, ShoppingBag, Sparkles, AlertCircle, Gift,
@@ -22,6 +23,7 @@ function AppContent() {
     addNotification,
     isLogged,
     shippingBanner,
+    whatsappNumber,
     authConfigured,
     loginCustomer,
     registerCustomer,
@@ -225,6 +227,9 @@ function AppContent() {
                   <div className="text-xs text-gray-600 dark:text-gray-300 space-y-2">
                     <p className="font-bold text-gray-900 dark:text-white">Ajuda</p>
                     <button onClick={() => setActiveExtra('chat')} className="block min-h-11 font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer">Atendimento online</button>
+                    {whatsappNumber.replace(/\D/g, '').length >= 12 && (
+                      <a href={whatsappUrl(whatsappNumber)} target="_blank" rel="noopener noreferrer" className="flex min-h-11 items-center font-semibold text-emerald-700 dark:text-emerald-400 hover:underline">WhatsApp da loja: {formatWhatsappDisplay(whatsappNumber)}</a>
+                    )}
                     <button onClick={() => isLogged ? setCustomerScreen('profile') : setShowLoginModal(true)} className="block min-h-11 font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer">Minha conta e meus pedidos</button>
                     <p>Pagamento: PIX quando disponível no checkout ou na entrega/retirada.</p>
                   </div>

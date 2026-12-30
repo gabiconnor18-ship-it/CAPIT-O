@@ -2,6 +2,7 @@ import { createClient } from "@supabase/supabase-js";
 import type { Session, User as AuthUser } from "@supabase/supabase-js";
 import type { Coupon, Product, Order, User, ShippingBannerSettings } from "./types";
 import { DEFAULT_SHIPPING_BANNER } from "./types";
+import { STORE_WHATSAPP_NUMBER } from "./storeContact";
 
 // ----------------------------------------------------
 // CLIENTE SUPABASE (front-end)
@@ -477,46 +478,63 @@ function normalizeShippingBanner(raw: any): ShippingBannerSettings {
   };
 }
 
-/** Público: configuração exibida ao cliente (faixa desligada = text null). */
-export async function clientGetStoreSettings(): Promise<{
+export interface StoreSettingsData {
   shippingBanner: ShippingBannerSettings;
+  /** Dígitos com DDI; null = WhatsApp removido (botão some da loja). */
+  whatsappNumber: string | null;
+  whatsappDisplay: string | null;
+  /** true enquanto vale o número padrão do código (nada salvo no admin). */
+  whatsappIsDefault: boolean;
   available: boolean;
-}> {
-  const data = await safeFetchJson("/api/store-settings");
+}
+
+function normalizeStoreSettings(data: any): StoreSettingsData {
+  // Servidor antigo sem o campo: mantém o número padrão da loja.
+  const hasField = data && "whatsappNumber" in data;
+  const number = hasField
+    ? (typeof data.whatsappNumber === "string" && data.whatsappNumber
+        ? data.whatsappNumber.replace(/\D/g, "")
+        : null)
+    : STORE_WHATSAPP_NUMBER;
   return {
     shippingBanner: normalizeShippingBanner(data?.shippingBanner),
+    whatsappNumber: number,
+    whatsappDisplay:
+      typeof data?.whatsappDisplay === "string" ? data.whatsappDisplay : null,
+    whatsappIsDefault: data?.whatsappIsDefault !== false,
     available: data?.available !== false,
   };
+}
+
+/** Público: configuração exibida ao cliente (faixa desligada = text null). */
+export async function clientGetStoreSettings(): Promise<StoreSettingsData> {
+  return normalizeStoreSettings(await safeFetchJson("/api/store-settings"));
 }
 
 /** Admin: configuração completa para o painel de Configurações da loja. */
-export async function clientAdminGetStoreSettings(): Promise<{
-  shippingBanner: ShippingBannerSettings;
-  available: boolean;
-}> {
-  const data = await safeFetchJson("/api/admin/store-settings");
-  return {
-    shippingBanner: normalizeShippingBanner(data?.shippingBanner),
-    available: data?.available !== false,
-  };
+export async function clientAdminGetStoreSettings(): Promise<StoreSettingsData> {
+  return normalizeStoreSettings(await safeFetchJson("/api/admin/store-settings"));
 }
 
-/** Admin: liga/desliga a faixa e edita os textos (valores são do servidor). */
+/**
+ * Admin: salva faixa de frete e/ou WhatsApp (só o que for enviado).
+ * whatsappNumber vazio/null remove o WhatsApp da loja.
+ */
 export async function clientAdminUpdateStoreSettings(settings: {
-  enabled: boolean;
-  pickupText: string;
-  localDeliveryText: string;
-  carrierText: string;
-}): Promise<{ shippingBanner: ShippingBannerSettings; available: boolean }> {
+  shippingBanner?: {
+    enabled: boolean;
+    pickupText: string;
+    localDeliveryText: string;
+    carrierText: string;
+  };
+  whatsappNumber?: string | null;
+}): Promise<StoreSettingsData> {
   const data = await safeFetchJson("/api/admin/store-settings", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ shippingBanner: settings }),
+    body: JSON.stringify(settings),
   });
-  return {
-    shippingBanner: normalizeShippingBanner(data?.shippingBanner),
-    available: data?.available !== false,
-  };
+  return normalizeStoreSettings(data);
 }
 
 // ----------------------------------------------------

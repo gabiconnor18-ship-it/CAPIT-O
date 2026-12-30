@@ -13,9 +13,9 @@ import {
   clientAdminChatReply, clientAdminChatMarkRead,
   clientAdminGetStoreSettings, clientAdminUpdateStoreSettings,
 } from '../supabase';
-import { Product, Order, CATEGORIES, DEFAULT_PRINTER_SETTINGS, DEFAULT_DELIVERY_OPTIONS } from '../types';
+import { Product, Order, CATEGORIES, DEFAULT_PRINTER_SETTINGS, DEFAULT_DELIVERY_OPTIONS, DEFAULT_RECEIVING_ACCOUNT } from '../types';
 import type { DeliveryOption } from '../types';
-import type { PrinterSettings } from '../types';
+import type { PrinterSettings, ReceivingAccount } from '../types';
 import {
   Home, MonitorSmartphone, History, CircleDollarSign, FileBarChart, Wallet,
   Package, Boxes, CheckCircle2, Clock, FileText, Pencil, Plus, Trash2, X,
@@ -746,7 +746,7 @@ function PrintCouponArea({ order, settings }: { order: Order | null; settings: P
   const subtotal = o.subtotal ?? items.reduce((a, i) => a + itemPrice(i) * i.quantity, 0);
   const origin = orderOrigin(o);
   const paid = o.paymentStatus === 'paid' || o.pixConfirmed;
-  const paymentLabel = `${o.paymentMethod === 'OnDelivery' ? 'Pagar na entrega/retirada' : o.paymentMethod || 'Não informado'}${paid ? ' — PAGO ' : ' — A PAGAR'}`;
+  const paymentLabel = `${o.paymentMethod === 'OnDelivery' ? 'Pagar na entrega/retirada' : o.paymentMethod === 'PIX' && (o.address?.pixManual || o.paymentProvider === 'pix_manual') ? 'PIX manual — chave cadastrada' : o.paymentMethod || 'Não informado'}${paid ? ' — PAGO ' : ' — A PAGAR'}`;
   const fullAddress = orderAddress(o)
     ? `${orderAddress(o)}${o.address?.complement ? ` - ${o.address.complement}` : ''}${o.address?.zipCode ? ` - CEP ${o.address.zipCode}` : ''}`
     : '';
@@ -2869,6 +2869,10 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
   const [savingPrinter, setSavingPrinter] = useState(false);
   const [printerError, setPrinterError] = useState('');
   const [printerSuccess, setPrinterSuccess] = useState('');
+  const [receiving, setReceiving] = useState<ReceivingAccount>(DEFAULT_RECEIVING_ACCOUNT);
+  const [savingReceiving, setSavingReceiving] = useState(false);
+  const [receivingError, setReceivingError] = useState('');
+  const [receivingSuccess, setReceivingSuccess] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -2888,6 +2892,7 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
         setPrinter(data.printerSettings);
         onPrinterSettingsChange(data.printerSettings);
         if (data.deliveryOptions.length > 0) setDeliveryOpts(data.deliveryOptions);
+        if (data.receivingAccount) setReceiving(data.receivingAccount);
       })
       .catch(err => { if (!cancelled) setError(err?.message || 'Não foi possível carregar as configurações.'); })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -2989,6 +2994,24 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
       setPrinterError(err?.message || 'Não foi possível salvar a impressora. Tente novamente.');
     } finally {
       setSavingPrinter(false);
+    }
+  };
+
+  const saveReceiving = async () => {
+    setReceivingError(''); setReceivingSuccess('');
+    setSavingReceiving(true);
+    try {
+      const data = await clientAdminUpdateStoreSettings({ receivingAccount: receiving });
+      setAvailable(data.available);
+      if (data.receivingAccount) setReceiving(data.receivingAccount);
+      await refreshStoreSettings();
+      setReceivingSuccess(receiving.enabled
+        ? 'Conta de recebimento salva: o cliente já vê a chave PIX no checkout e paga direto na sua conta.'
+        : 'Conta de recebimento salva e desligada: a chave PIX manual não aparece no checkout.');
+    } catch (err: any) {
+      setReceivingError(err?.message || 'Não foi possível salvar a conta de recebimento. Tente novamente.');
+    } finally {
+      setSavingReceiving(false);
     }
   };
 
@@ -3146,6 +3169,99 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
           className="mt-5 bg-[#0B3D91] hover:bg-[#0B3D91]/90 disabled:opacity-40 text-white font-extrabold px-6 py-3 rounded-xl text-sm cursor-pointer transition-colors"
         >
           {savingDelivery ? 'Salvando…' : 'Salvar entrega e transportadoras'}
+        </button>
+      </div>
+
+      <div className={cardClass}>
+        <h3 className="text-sm font-extrabold text-gray-900 flex items-center gap-2">
+          <Wallet className="w-4 h-4 text-emerald-600" /> Conta de recebimento (PIX direto na sua conta)
+        </h3>
+        <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+          Cadastre sua <strong>chave PIX</strong>: no checkout o cliente copia a chave, paga
+          direto na sua conta e envia o comprovante; a equipe confere e confirma no PDV.
+          Isso é o <strong>PIX manual</strong> — diferente do <strong>PIX automático do Mercado Pago</strong>
+          (QR Code com confirmação automática), que continua dependendo das chaves do Mercado Pago
+          nas variáveis do servidor. Agência e conta ficam só aqui, para sua conferência:
+          nunca aparecem para o cliente. Nunca cadastre senha de banco.
+        </p>
+
+        <label className="mt-4 flex items-center justify-between gap-4 rounded-xl border border-gray-200 p-4 cursor-pointer">
+          <span>
+            <span className="block text-sm font-extrabold text-gray-900">Mostrar a chave PIX no checkout</span>
+            <span className="block text-xs text-gray-500 mt-0.5">
+              {receiving.enabled ? 'Ligado: o cliente pode pagar via PIX manual.' : 'Desligado: a chave não aparece para o cliente.'}
+            </span>
+          </span>
+          <input type="checkbox" checked={receiving.enabled}
+            onChange={e => setReceiving(prev => ({ ...prev, enabled: e.target.checked }))}
+            className="h-6 w-6 shrink-0 accent-emerald-600 cursor-pointer"
+            aria-label="Mostrar a chave PIX no checkout" />
+        </label>
+
+        <div className="grid gap-3 sm:grid-cols-2 mt-4">
+          <label className="block">
+            <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Tipo da chave PIX</span>
+            <select value={receiving.pixKeyType}
+              onChange={e => setReceiving(prev => ({ ...prev, pixKeyType: e.target.value as ReceivingAccount['pixKeyType'] }))}
+              className={`${inputClass} mt-1`} aria-label="Tipo da chave PIX">
+              <option value="cpf">CPF</option>
+              <option value="cnpj">CNPJ</option>
+              <option value="email">E-mail</option>
+              <option value="telefone">Telefone</option>
+              <option value="aleatoria">Aleatória</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Chave PIX</span>
+            <input value={receiving.pixKey} maxLength={140}
+              onChange={e => setReceiving(prev => ({ ...prev, pixKey: e.target.value }))}
+              placeholder="Cole a chave exatamente como está no banco"
+              className={`${inputClass} mt-1`} aria-label="Chave PIX de recebimento" />
+          </label>
+          <label className="block">
+            <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Nome do recebedor</span>
+            <input value={receiving.receiverName} maxLength={120}
+              onChange={e => setReceiving(prev => ({ ...prev, receiverName: e.target.value }))}
+              placeholder="Nome que aparece ao pagar"
+              className={`${inputClass} mt-1`} aria-label="Nome do recebedor" />
+          </label>
+          <label className="block">
+            <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Banco / instituição</span>
+            <input value={receiving.bankName} maxLength={80}
+              onChange={e => setReceiving(prev => ({ ...prev, bankName: e.target.value }))}
+              placeholder="Ex.: Nubank, Itaú, Caixa"
+              className={`${inputClass} mt-1`} aria-label="Banco ou instituição" />
+          </label>
+          <label className="block">
+            <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Agência (só conferência interna)</span>
+            <input value={receiving.agency} maxLength={12}
+              onChange={e => setReceiving(prev => ({ ...prev, agency: e.target.value }))}
+              className={`${inputClass} mt-1`} aria-label="Agência" />
+          </label>
+          <label className="block">
+            <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Conta (só conferência interna)</span>
+            <input value={receiving.account} maxLength={20}
+              onChange={e => setReceiving(prev => ({ ...prev, account: e.target.value }))}
+              className={`${inputClass} mt-1`} aria-label="Conta" />
+          </label>
+          <label className="block">
+            <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Tipo de conta</span>
+            <select value={receiving.accountType}
+              onChange={e => setReceiving(prev => ({ ...prev, accountType: e.target.value as ReceivingAccount['accountType'] }))}
+              className={`${inputClass} mt-1`} aria-label="Tipo de conta">
+              <option value="">Não informar</option>
+              <option value="corrente">Corrente</option>
+              <option value="poupanca">Poupança</option>
+            </select>
+          </label>
+        </div>
+
+        {receivingError && <p className="mt-4 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-bold text-red-700">{receivingError}</p>}
+        {receivingSuccess && <p className="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-bold text-emerald-700">{receivingSuccess}</p>}
+
+        <button type="button" onClick={saveReceiving} disabled={savingReceiving || !available}
+          className="mt-5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-extrabold px-6 py-3 rounded-xl text-sm cursor-pointer transition-colors">
+          {savingReceiving ? 'Salvando…' : 'Salvar conta de recebimento'}
         </button>
       </div>
 

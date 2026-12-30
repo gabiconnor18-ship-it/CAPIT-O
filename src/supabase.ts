@@ -1,8 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
 import type { Session, User as AuthUser } from "@supabase/supabase-js";
-import type { Coupon, Product, Order, User, ShippingBannerSettings, PrinterSettings, DeliveryOption, Courier, CourierVehicleType } from "./types";
+import type { Coupon, Product, Order, User, ShippingBannerSettings, PrinterSettings, DeliveryOption, Courier, CourierVehicleType, ReceivingAccount, ReceivingPixPublic } from "./types";
 import { DEFAULT_PRINTER_SETTINGS } from "./types";
-import { DEFAULT_SHIPPING_BANNER, DEFAULT_DELIVERY_OPTIONS } from "./types";
+import { DEFAULT_SHIPPING_BANNER, DEFAULT_DELIVERY_OPTIONS, DEFAULT_RECEIVING_ACCOUNT } from "./types";
 import { STORE_WHATSAPP_NUMBER } from "./storeContact";
 
 // ----------------------------------------------------
@@ -576,6 +576,10 @@ export interface StoreSettingsData {
   whatsappIsDefault: boolean;
   /** Impressora de cupons (só vem na leitura do admin). */
   printerSettings: PrinterSettings;
+  /** Conta de recebimento completa (só administrador; senão null). */
+  receivingAccount: ReceivingAccount | null;
+  /** Chave PIX manual pública do checkout (sem agência/conta). */
+  receivingPix: ReceivingPixPublic | null;
   available: boolean;
 }
 
@@ -634,6 +638,12 @@ function normalizeStoreSettings(data: any): StoreSettingsData {
       typeof data?.whatsappDisplay === "string" ? data.whatsappDisplay : null,
     whatsappIsDefault: data?.whatsappIsDefault !== false,
     printerSettings: normalizePrinterSettings(data?.printerSettings),
+    receivingAccount: data?.receivingAccount && typeof data.receivingAccount === "object"
+      ? { ...DEFAULT_RECEIVING_ACCOUNT, ...data.receivingAccount }
+      : null,
+    receivingPix: data?.receivingPix && typeof data.receivingPix.pixKey === "string" && data.receivingPix.pixKey
+      ? data.receivingPix
+      : null,
     available: data?.available !== false,
   };
 }
@@ -662,6 +672,7 @@ export async function clientAdminUpdateStoreSettings(settings: {
   whatsappNumber?: string | null;
   printerSettings?: PrinterSettings;
   deliveryOptions?: { id: string; fee: number; enabled: boolean }[];
+  receivingAccount?: ReceivingAccount;
 }): Promise<StoreSettingsData> {
   const data = await safeFetchJson("/api/admin/store-settings", {
     method: "PUT",

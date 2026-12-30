@@ -1087,15 +1087,119 @@ async function readPrinterSettings(): Promise<{ settings: PrinterSettings; avail
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// Conta de recebimento (store_settings.receiving_account) — PIX manual.
+// O cliente paga direto na chave PIX do dono e envia o comprovante; a
+// equipe confere e confirma no PDV (fluxo manual já existente). É
+// DIFERENTE do PIX automático do Mercado Pago (QR + webhook), que
+// continua dependendo das variáveis do servidor. Público só enxerga a
+// chave/recebedor/banco quando ligado; agência/conta NUNCA vão ao
+// público, só ao administrador. Nunca pedir/guardar senha de banco.
+// ---------------------------------------------------------------------------
+const RECEIVING_ACCOUNT_KEY = "receiving_account";
+
+interface ReceivingAccount {
+  enabled: boolean;
+  pixKeyType: "cpf" | "cnpj" | "email" | "telefone" | "aleatoria";
+  pixKey: string;
+  receiverName: string;
+  bankName: string;
+  agency: string;
+  account: string;
+  accountType: "corrente" | "poupanca" | "";
+}
+
+const DEFAULT_RECEIVING_ACCOUNT: ReceivingAccount = {
+  enabled: false, pixKeyType: "aleatoria", pixKey: "", receiverName: "",
+  bankName: "", agency: "", account: "", accountType: "",
+};
+
+function validCnpjDigits(value: string): string | null {
+  const d = value.replace(/\D/g, "");
+  if (d.length !== 14 || /^(\d)\1{13}$/.test(d)) return null;
+  const check = (length: number) => {
+    let sum = 0; let weight = length - 7;
+    for (let i = 0; i < length; i++) { sum += Number(d[i]) * weight--; if (weight < 2) weight = 9; }
+    const rest = sum % 11;
+    return (rest < 2 ? 0 : 11 - rest) === Number(d[length]);
+  };
+  return check(12) && check(13) ? d : null;
+}
+
+function parseReceivingAccount(raw: unknown): { account: ReceivingAccount } | { error: string } {
+  if (!isRecord(raw)) return { error: "Conta de recebimento inválida." };
+  const types = ["cpf", "cnpj", "email", "telefone", "aleatoria"];
+  const pixKeyType = typeof raw.pixKeyType === "string" ? raw.pixKeyType : "";
+  if (!types.includes(pixKeyType)) return { error: "Tipo de chave PIX inválido." };
+  const enabled = raw.enabled === true;
+  let pixKey = typeof raw.pixKey === "string" ? raw.pixKey.trim().slice(0, 140) : "";
+  if (enabled || pixKey) {
+    if (pixKeyType === "cpf") {
+      const d = validCpfDigits(pixKey);
+      if (!d) return { error: "Chave PIX CPF inválida: confira os 11 dígitos." };
+      pixKey = d;
+    } else if (pixKeyType === "cnpj") {
+      const d = validCnpjDigits(pixKey);
+      if (!d) return { error: "Chave PIX CNPJ inválida: confira os 14 dígitos." };
+      pixKey = d;
+    } else if (pixKeyType === "email") {
+      pixKey = pixKey.toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(pixKey)) return { error: "Chave PIX e-mail inválida." };
+    } else if (pixKeyType === "telefone") {
+      const parsed = parseWhatsappNumber(pixKey);
+      if ("error" in parsed || !parsed.number) return { error: "Chave PIX telefone inválida: informe DDD + número." };
+      pixKey = `+${parsed.number}`;
+    } else if (!/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(pixKey)) {
+      return { error: "Chave PIX aleatória inválida: cole a chave completa do banco (formato com hífens)." };
+    }
+  }
+  const receiverName = cleanString(raw.receiverName, 120) || "";
+  const bankName = cleanString(raw.bankName, 80) || "";
+  const agency = (typeof raw.agency === "string" ? raw.agency.replace(/[^\d-]/g, "").slice(0, 12) : "");
+  const account = (typeof raw.account === "string" ? raw.account.replace(/[^\d-]/g, "").slice(0, 20) : "");
+  const accountType = raw.accountType === "corrente" || raw.accountType === "poupanca" ? raw.accountType : "";
+  if (enabled && !receiverName) return { error: "Informe o nome do recebedor da chave PIX." };
+  if (/[<>]/.test(receiverName + bankName)) return { error: "Nome do recebedor/banco inválido." };
+  return { account: { enabled, pixKeyType: pixKeyType as ReceivingAccount["pixKeyType"], pixKey, receiverName, bankName, agency, account, accountType } };
+}
+
+async function readReceivingAccount(): Promise<{ account: ReceivingAccount; available: boolean }> {
+  if (!supabaseAdmin) return { account: DEFAULT_RECEIVING_ACCOUNT, available: false };
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("store_settings").select("value").eq("key", RECEIVING_ACCOUNT_KEY).maybeSingle();
+    if (error) throw error;
+    if (!data) return { account: DEFAULT_RECEIVING_ACCOUNT, available: true };
+    const parsed = parseReceivingAccount(data.value);
+    if ("error" in parsed) {
+      console.error("store_settings.receiving_account inválido:", parsed.error);
+      return { account: DEFAULT_RECEIVING_ACCOUNT, available: true };
+    }
+    return { account: parsed.account, available: true };
+  } catch (err) {
+    if (!isMissingStoreSettingsTable(err)) console.error("Erro ao ler receiving_account:", err);
+    return { account: DEFAULT_RECEIVING_ACCOUNT, available: false };
+  }
+}
+
+/** Público: só o necessário para pagar (nunca agência/conta). */
+function receivingPixPublic(a: ReceivingAccount) {
+  if (!a.enabled || !a.pixKey) return null;
+  return { pixKeyType: a.pixKeyType, pixKey: a.pixKey, receiverName: a.receiverName, bankName: a.bankName };
+}
+
 // Público: só o que é exibido (faixa desligada = text null; WhatsApp
 // removido = whatsappNumber null e o botão/link some da loja).
 app.get("/api/store-settings", rateLimit(60, "store-settings"), async (_req, res) => {
-  const [{ settings, available }, whatsapp, delivery] = await Promise.all([
+  const [{ settings, available }, whatsapp, delivery, receiving] = await Promise.all([
     readShippingBanner(),
     readWhatsappNumber(),
     readDeliverySettings(),
+    readReceivingAccount(),
   ]);
   return res.json({
+    receivingPix: receivingPixPublic(receiving.account),
     shippingBanner: shippingBannerPayload(settings, delivery.options),
     // Cliente só enxerga opção ligada, com a taxa que será cobrada.
     deliveryOptions: deliveryOptionsPayload(delivery.options, true),
@@ -1105,14 +1209,18 @@ app.get("/api/store-settings", rateLimit(60, "store-settings"), async (_req, res
 });
 
 // Admin: configuração completa para o painel de Configurações da loja.
-app.get("/api/admin/store-settings", ...staffOnly, rateLimit(60, "admin-store-settings"), async (_req, res) => {
-  const [{ settings, available }, whatsapp, printer, delivery] = await Promise.all([
+app.get("/api/admin/store-settings", ...staffOnly, rateLimit(60, "admin-store-settings"), async (req, res) => {
+  const [{ settings, available }, whatsapp, printer, delivery, receiving] = await Promise.all([
     readShippingBanner(),
     readWhatsappNumber(),
     readPrinterSettings(),
     readDeliverySettings(),
+    readReceivingAccount(),
   ]);
   return res.json({
+    // Dados bancários completos só para o administrador.
+    receivingAccount: req.staffRole === "admin" ? receiving.account : null,
+    receivingPix: receivingPixPublic(receiving.account),
     shippingBanner: shippingBannerPayload(settings, delivery.options),
     deliveryOptions: deliveryOptionsPayload(delivery.options, false),
     ...whatsappPayload(whatsapp),
@@ -1127,7 +1235,8 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
   const hasWhatsapp = body.whatsappNumber !== undefined;
   const hasPrinter = body.printerSettings !== undefined;
   const hasDelivery = body.deliveryOptions !== undefined;
-  if (!hasBanner && !hasWhatsapp && !hasPrinter && !hasDelivery) {
+  const hasReceiving = body.receivingAccount !== undefined;
+  if (!hasBanner && !hasWhatsapp && !hasPrinter && !hasDelivery && !hasReceiving) {
     return res.status(400).json({ error: "Nada para salvar nas configurações da loja." });
   }
   const parsedBanner = hasBanner
@@ -1145,6 +1254,10 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
   const parsedPrinter = hasPrinter ? parsePrinterSettings(body.printerSettings) : null;
   if (parsedPrinter && "error" in parsedPrinter) {
     return res.status(400).json({ error: parsedPrinter.error });
+  }
+  const parsedReceiving = hasReceiving ? parseReceivingAccount(body.receivingAccount) : null;
+  if (parsedReceiving && "error" in parsedReceiving) {
+    return res.status(400).json({ error: parsedReceiving.error });
   }
   const parsedDelivery = hasDelivery ? parseDeliverySettings(body.deliveryOptions) : null;
   if (parsedDelivery && "error" in parsedDelivery) {
@@ -1177,6 +1290,14 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
         updated_by: req.authUser!.id,
       });
     }
+    if (parsedReceiving && "account" in parsedReceiving) {
+      rows.push({
+        key: RECEIVING_ACCOUNT_KEY,
+        value: parsedReceiving.account,
+        updated_at: now,
+        updated_by: req.authUser!.id,
+      });
+    }
     if (parsedDelivery && "settings" in parsedDelivery) {
       rows.push({
         key: DELIVERY_OPTIONS_KEY,
@@ -1189,13 +1310,16 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
       .from("store_settings")
       .upsert(rows, { onConflict: "key" });
     if (error) throw error;
-    const [{ settings }, whatsapp, printer, delivery] = await Promise.all([
+    const [{ settings }, whatsapp, printer, delivery, receiving] = await Promise.all([
       readShippingBanner(),
       readWhatsappNumber(),
       readPrinterSettings(),
       readDeliverySettings(),
+      readReceivingAccount(),
     ]);
     return res.json({
+      receivingAccount: receiving.account,
+      receivingPix: receivingPixPublic(receiving.account),
       shippingBanner: shippingBannerPayload(settings, delivery.options),
       deliveryOptions: deliveryOptionsPayload(delivery.options, false),
       ...whatsappPayload(whatsapp),
@@ -1666,7 +1790,13 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
         error: "Sua conta precisa de um e-mail para gerar o PIX.",
       });
     }
-    if (paymentMethod === "PIX" && !isMercadoPagoPixConfigured) {
+    // PIX manual: sem Mercado Pago, vale a chave de recebimento do dono
+    // (cliente paga direto e envia comprovante; equipe confirma no PDV).
+    const receiving = paymentMethod === "PIX" && !isMercadoPagoPixConfigured
+      ? await readReceivingAccount()
+      : null;
+    const pixManual = Boolean(receiving && receiving.account.enabled && receiving.account.pixKey);
+    if (paymentMethod === "PIX" && !isMercadoPagoPixConfigured && !pixManual) {
       return res.status(503).json({
         error:
           "Pagamento PIX indisponível no momento. Escolha pagar na entrega/retirada.",
@@ -1697,6 +1827,7 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
     const orderNote = cleanString(body.note ?? body.observacao, 500) || "";
     const address = {
       origin: "site" as const,
+      ...(pixManual ? { pixManual: true } : {}),
       deliveryOptionId: delivery.id,
       cpfOnInvoice: cpfParsed.cpfOnInvoice,
       ...(cpfParsed.cpf ? { cpf: cpfParsed.cpf } : {}),
@@ -1911,8 +2042,16 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
     // PIX com total > 0: cria a cobrança dinâmica no Mercado Pago. Se a
     // cobrança falhar, estorna o pedido (estoque/cashback/cupom) e avisa.
     // Pedido duplicado que já tem cobrança não gera outra.
+    if (pixManual && Number(orderRow.total) > 0 && !orderRow.pix_confirmed && orderRow.payment_provider !== "pix_manual") {
+      const { data: updated } = await supabaseAdmin!
+        .from("orders")
+        .update({ payment_provider: "pix_manual", payment_status: "pending" })
+        .eq("id", orderRow.id).select().single();
+      if (updated) orderRow = updated;
+    }
     if (
       paymentMethod === "PIX" &&
+      !pixManual &&
       Number(orderRow.total) > 0 &&
       !orderRow.payment_id &&
       !orderRow.pix_confirmed

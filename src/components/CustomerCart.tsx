@@ -7,7 +7,8 @@ import {
   MapPin, AlertTriangle, Zap, Banknote, Receipt, NotebookPen, Gift, Lightbulb, Package
 } from 'lucide-react';
 import { Coupon } from '../types';
-import { clientGetPaymentConfig } from '../supabase';
+import { clientGetPaymentConfig, clientGetStoreSettings } from '../supabase';
+import type { ReceivingPixPublic } from '../types';
 import { AddressForm, formatAddress } from './AddressForm';
 import { isValidCpf, maskCpfInput, cpfDigits } from '../cpf';
 
@@ -48,6 +49,10 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
   const [deliveryOption, setDeliveryOption] = useState<string>("retirada");
   const [paymentMethod, setPaymentMethod] = useState<string>("OnDelivery");
   const [pixEnabled, setPixEnabled] = useState<boolean>(false);
+  const [receivingPix, setReceivingPix] = useState<ReceivingPixPublic | null>(null);
+  const [copiedManualPix, setCopiedManualPix] = useState(false);
+  const pixManualEnabled = Boolean(receivingPix?.pixKey);
+  const pixAvailable = pixEnabled || pixManualEnabled;
   const [pixConfigLoaded, setPixConfigLoaded] = useState<boolean>(false);
   const [orderError, setOrderError] = useState("");
   // CPF na nota (opcional)
@@ -111,6 +116,9 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
   // PIX só é oferecido se o Mercado Pago estiver configurado no servidor.
   useEffect(() => {
     let cancelled = false;
+    clientGetStoreSettings()
+      .then(data => { if (!cancelled) setReceivingPix(data.receivingPix); })
+      .catch(() => undefined);
     clientGetPaymentConfig()
       .then(cfg => {
         if (cancelled) return;
@@ -652,12 +660,12 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
 
                 <div className="grid grid-cols-2 gap-2 pb-2">
                   {[
-                    { id: "PIX", label: pixEnabled ? "PIX" : "PIX (indisponível)", icon: <Zap className="w-5 h-5 text-amber-500" aria-hidden="true" /> },
+                    { id: "PIX", label: pixAvailable ? "PIX" : "PIX (indisponível)", icon: <Zap className="w-5 h-5 text-amber-500" aria-hidden="true" /> },
                     { id: "OnDelivery", label: "Na Entrega", icon: <Banknote className="w-5 h-5 text-emerald-600" aria-hidden="true" /> }
                   ].map(pay => (
                     <button
                       key={pay.id}
-                      disabled={pay.id === "PIX" && !pixEnabled}
+                      disabled={pay.id === "PIX" && !pixAvailable}
                       onClick={() => setPaymentMethod(pay.id)}
                       className={`py-2 px-3 rounded-xl border font-bold text-xs flex flex-col items-center gap-1 cursor-pointer transition-all ${
                         paymentMethod === pay.id
@@ -680,7 +688,27 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                       </p>
                     </div>
                   )}
-                  {!pixEnabled && pixConfigLoaded && (
+                  {paymentMethod === 'PIX' && !pixEnabled && pixManualEnabled && receivingPix && (
+                    <div className="text-center space-y-2 py-1">
+                      <p className="text-xs text-gray-600 dark:text-gray-300 leading-snug">
+                        Pague direto na conta da loja pela chave PIX abaixo e envie o comprovante
+                        pelo atendimento. A loja confere e confirma seu pagamento.
+                      </p>
+                      <p className="text-[11px] font-bold text-gray-800 dark:text-gray-100">
+                        {receivingPix.receiverName}{receivingPix.bankName ? ` • ${receivingPix.bankName}` : ''}
+                      </p>
+                      <div className="flex gap-2">
+                        <input type="text" readOnly value={receivingPix.pixKey} aria-label="Chave PIX da loja"
+                          className="flex-1 min-w-0 bg-white dark:bg-gray-900 border border-emerald-200 dark:border-emerald-900 px-3 py-2 rounded-xl text-[11px] font-mono text-center outline-none select-all" />
+                        <button type="button"
+                          onClick={() => { navigator.clipboard.writeText(receivingPix.pixKey); setCopiedManualPix(true); setTimeout(() => setCopiedManualPix(false), 3000); }}
+                          className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-3 py-2 rounded-xl text-[10px] uppercase cursor-pointer shrink-0">
+                          {copiedManualPix ? 'Copiada!' : 'Copiar chave'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {!pixAvailable && pixConfigLoaded && (
                     <p className="text-center text-[11px] text-amber-700 dark:text-amber-400 font-semibold py-1">
                       Pagamento PIX indisponível no momento — escolha pagar na entrega/retirada.
                     </p>
@@ -891,8 +919,35 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
               {placedOrder.paymentMethod !== 'PIX' && <p>4. Pague somente no recebimento ou na retirada, conforme combinado com a loja.</p>}
             </div>
 
+            {/* PIX manual: chave da loja para pagar direto + comprovante */}
+            {placedOrder.paymentMethod === 'PIX' && !placedOrder.pixConfirmed && !placedOrder.pixQrCode && receivingPix && (
+              <div className="bg-emerald-50/50 dark:bg-emerald-950/20 p-5 rounded-2xl border border-emerald-100 space-y-3">
+                <div className="text-center space-y-1">
+                  <h4 className="text-xs font-bold text-emerald-800 dark:text-emerald-400 flex items-center justify-center gap-1">
+                    <QrCode className="w-4 h-4" /> PAGAMENTO PIX — DIRETO NA CONTA DA LOJA
+                  </h4>
+                  <p className="text-[11px] text-gray-600 dark:text-gray-300 leading-snug">
+                    Pague <strong>R$ {placedOrder.total.toFixed(2)}</strong> para{' '}
+                    <strong>{receivingPix.receiverName}</strong>
+                    {receivingPix.bankName ? ` (${receivingPix.bankName})` : ''} usando a chave abaixo
+                    e envie o comprovante pelo atendimento, informando o código do pedido.
+                    A loja confere e confirma o pagamento.
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <input type="text" readOnly value={receivingPix.pixKey} aria-label="Chave PIX da loja"
+                    className="flex-1 min-w-0 bg-white dark:bg-gray-900 border border-emerald-200 dark:border-emerald-900 px-3 py-2 rounded-xl text-[11px] font-mono text-center outline-none select-all" />
+                  <button type="button"
+                    onClick={() => { navigator.clipboard.writeText(receivingPix.pixKey); setCopiedManualPix(true); setTimeout(() => setCopiedManualPix(false), 3000); }}
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-3 py-2 rounded-xl text-[10px] uppercase cursor-pointer shrink-0">
+                    {copiedManualPix ? 'Copiada!' : 'Copiar chave'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* PIX real do Mercado Pago (QR gerado pelo servidor) */}
-            {placedOrder.paymentMethod === 'PIX' && !placedOrder.pixConfirmed && (
+            {placedOrder.paymentMethod === 'PIX' && !placedOrder.pixConfirmed && placedOrder.pixQrCode && (
               <div className="bg-emerald-50/50 dark:bg-emerald-950/20 p-5 rounded-2xl border border-emerald-100 space-y-4">
                 <div className="text-center space-y-1">
                   <h4 className="text-xs font-bold text-emerald-800 dark:text-emerald-400 flex items-center justify-center gap-1">

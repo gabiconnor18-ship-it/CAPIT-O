@@ -87,6 +87,7 @@ export interface Order {
     customerPhone?: string;
     note?: string;
     channel?: string;
+    pixManual?: boolean;
     manual?: boolean;
     /** Origem do pedido: site (checkout do cliente) ou loja (PDV/equipe). */
     origin?: 'site' | 'loja';
@@ -354,3 +355,26 @@ export const INITIAL_NOTIFICATIONS: Notification[] = [];
 export const INITIAL_SCHOOL_LIST: SchoolListItem[] = [];
 
 export const INITIAL_GIFT_LIST: GiftListItem[] = [];
+
+/** Conta de recebimento PIX manual (admin cadastra; cliente paga direto). */
+export interface ReceivingAccount {
+  enabled: boolean;
+  pixKeyType: 'cpf' | 'cnpj' | 'email' | 'telefone' | 'aleatoria';
+  pixKey: string;
+  receiverName: string;
+  bankName: string;
+  agency: string;
+  account: string;
+  accountType: 'corrente' | 'poupanca' | '';
+}
+export const DEFAULT_RECEIVING_ACCOUNT: ReceivingAccount = {
+  enabled: false, pixKeyType: 'aleatoria', pixKey: '', receiverName: '',
+  bankName: '', agency: '', account: '', accountType: '',
+};
+/** Parte pública da chave (checkout): sem agência/conta. */
+export interface ReceivingPixPublic {
+  pixKeyType: ReceivingAccount['pixKeyType'];
+  pixKey: string;
+  receiverName: string;
+  bankName: string;
+}

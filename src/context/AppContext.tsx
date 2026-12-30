@@ -32,7 +32,8 @@ import {
   authSignOut,
   authGetSession,
   authOnSessionChange,
-  checkIsAdmin,
+  checkStaffRole,
+  StaffRole,
   fetchUserProfile,
   clientAddProduct,
   clientUpdateProduct,
@@ -66,8 +67,10 @@ interface AppContextType {
   shippingBanner: ShippingBannerSettings;
   refreshStoreSettings: () => Promise<void>;
   activeTheme: 'light' | 'dark';
-  /** true somente se o usuário logado tiver linha na tabela `admins`. */
+  /** true somente se o papel na equipe for administrador. */
   isAdmin: boolean;
+  /** Papel na equipe (admin/gerente/atendente) ou null p/ cliente comum. */
+  staffRole: StaffRole | null;
   /** true somente com sessão válida do Supabase Auth. */
   isLogged: boolean;
   /** false = sem VITE_SUPABASE_URL/ANON_KEY: modo vitrine, login desabilitado. */
@@ -139,7 +142,7 @@ interface AppContextType {
 
   // Auth real (Supabase Auth). Admin não tem login próprio: é o mesmo
   // login, e o papel vem da tabela `admins`.
-  loginCustomer: (email: string, password: string) => Promise<{ isAdmin: boolean }>;
+  loginCustomer: (email: string, password: string) => Promise<{ isAdmin: boolean; staffRole: StaffRole | null }>;
   registerCustomer: (name: string, email: string, password: string, phone: string) => Promise<{ needsEmailConfirmation: boolean }>;
   logoutCustomer: () => Promise<void>;
 }
@@ -269,7 +272,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   
   // Sessão do Supabase Auth é a única fonte de verdade de login/admin.
   // (Flags antigas capi_is_admin/capi_is_logged são removidas no mount.)
-  const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [staffRole, setStaffRole] = useState<StaffRole | null>(null);
+  const isAdmin = staffRole === 'admin';
   const [isLogged, setIsLogged] = useState<boolean>(false);
   const [authReady, setAuthReady] = useState<boolean>(!isSupabaseConfigured);
 
@@ -330,27 +334,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (cancelled) return;
       if (!session?.user) {
         setIsLogged(false);
-        setIsAdmin(false);
+        setStaffRole(null);
         setCoupons([]);
         setOrders([]);
         setUser(INITIAL_USER);
         setAuthReady(true);
         return;
       }
-      const [profile, admin] = await Promise.all([
+      const [profile, role] = await Promise.all([
         fetchUserProfile(session.user),
-        checkIsAdmin(session.user.id),
+        checkStaffRole(session.user.id),
       ]);
       if (cancelled) return;
       setUser(profile);
-      setIsAdmin(admin);
+      setStaffRole(role);
       setIsLogged(true);
       setAuthReady(true);
       // Pedidos só fazem sentido logado (API recebe o Bearer da sessão).
       clientGetOrders()
         .then(data => { if (!cancelled && Array.isArray(data)) setOrders(data); })
         .catch(err => console.log("Pedidos não carregados do servidor:", err));
-      if (admin) {
+      if (role === 'admin' || role === 'gerente') {
         clientGetCoupons()
           .then(data => { if (!cancelled) setCoupons(data); })
           .catch(err => console.log("Cupons não carregados do servidor:", err));
@@ -1049,19 +1053,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addNotification("Endereço principal definido ⭐", "Este será o endereço usado nas suas entregas.");
   };
 
-  const loginCustomer = async (email: string, password: string): Promise<{ isAdmin: boolean }> => {
+  const loginCustomer = async (email: string, password: string): Promise<{ isAdmin: boolean; staffRole: StaffRole | null }> => {
     // Lança erro se Supabase não configurado ou credenciais inválidas:
     // nunca simula login. O onAuthStateChange preenche user/isAdmin.
     const session = await authSignIn(email, password);
-    const [profile, admin] = await Promise.all([
+    const [profile, role] = await Promise.all([
       fetchUserProfile(session.user),
-      checkIsAdmin(session.user.id),
+      checkStaffRole(session.user.id),
     ]);
     setUser(profile);
-    setIsAdmin(admin);
+    setStaffRole(role);
     setIsLogged(true);
     addNotification("Login efetuado com sucesso! 🎉", `Bem-vindo de volta${profile.name ? `, ${profile.name}` : ""}!`);
-    return { isAdmin: admin };
+    return { isAdmin: role === 'admin', staffRole: role };
   };
 
   const registerCustomer = async (
@@ -1078,12 +1082,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       return { needsEmailConfirmation: true };
     }
-    const [profile, admin] = await Promise.all([
+    const [profile, role] = await Promise.all([
       fetchUserProfile(session.user),
-      checkIsAdmin(session.user.id),
+      checkStaffRole(session.user.id),
     ]);
     setUser(profile);
-    setIsAdmin(admin);
+    setStaffRole(role);
     setIsLogged(true);
     addNotification("Cadastro realizado! 🎉", `Bem-vindo à Capitão Embalagens${profile.name ? `, ${profile.name}` : ""}!`);
     return { needsEmailConfirmation: false };
@@ -1096,7 +1100,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.error("Erro ao encerrar sessão no Supabase:", err);
     }
     setIsLogged(false);
-    setIsAdmin(false);
+    setStaffRole(null);
     setUser(INITIAL_USER);
     setOrders([]);
     setCoupons([]);
@@ -1127,6 +1131,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       refreshStoreSettings,
       activeTheme,
       isAdmin,
+      staffRole,
       isLogged,
       authConfigured: isSupabaseConfigured,
       authReady,

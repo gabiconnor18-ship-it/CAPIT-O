@@ -109,27 +109,52 @@ export function authOnSessionChange(callback: (session: Session | null) => void)
   return () => data.subscription.unsubscribe();
 }
 
+/** Papéis da equipe na tabela `admins` (PERFIS.sql). */
+export type StaffRole = "admin" | "gerente" | "atendente";
+
+export const STAFF_ROLE_LABEL: Record<StaffRole, string> = {
+  admin: "Administrador",
+  gerente: "Gerente",
+  atendente: "Atendente",
+};
+
 /**
- * Admin é quem tem linha na tabela `admins` (user_id = auth.users.id).
- * Qualquer erro (tabela/RLS) resulta em "não é admin" — nunca o contrário.
+ * Papel da pessoa logada na equipe, ou null se for cliente comum.
+ * Sem a coluna role (PERFIS.sql ainda não executado), quem tem linha em
+ * `admins` continua administrador total — igual ao backend.
+ * Qualquer erro (tabela/RLS) resulta em null — nunca o contrário.
  */
-export async function checkIsAdmin(userId: string): Promise<boolean> {
-  if (!supabase) return false;
+export async function checkStaffRole(userId: string): Promise<StaffRole | null> {
+  if (!supabase) return null;
   try {
     const { data, error } = await supabase
       .from("admins")
-      .select("user_id")
+      .select("user_id, role, active")
       .eq("user_id", userId)
       .maybeSingle();
     if (error) {
-      console.warn("checkIsAdmin: não foi possível consultar a tabela admins:", error.message);
-      return false;
+      const legacy = await supabase
+        .from("admins")
+        .select("user_id")
+        .eq("user_id", userId)
+        .maybeSingle();
+      if (legacy.error) {
+        console.warn("checkStaffRole: não foi possível consultar a tabela admins:", legacy.error.message);
+        return null;
+      }
+      return legacy.data ? "admin" : null;
     }
-    return Boolean(data);
+    if (!data || data.active === false) return null;
+    return (["admin", "gerente", "atendente"].includes(data.role) ? data.role : "admin") as StaffRole;
   } catch (err) {
-    console.warn("checkIsAdmin: falha inesperada:", err);
-    return false;
+    console.warn("checkStaffRole: falha inesperada:", err);
+    return null;
   }
+}
+
+/** Admin de verdade (papel admin). Equipe inteira = checkStaffRole. */
+export async function checkIsAdmin(userId: string): Promise<boolean> {
+  return (await checkStaffRole(userId)) === "admin";
 }
 
 // ----------------------------------------------------
@@ -867,4 +892,54 @@ export async function clientAdminChatMarkRead(
     `/api/admin/chat/${encodeURIComponent(conversationId)}/read`,
     { method: "POST" }
   );
+}
+
+// ----------------------------------------------------
+// EQUIPE E PERFIS (só administrador; backend valida o papel)
+// ----------------------------------------------------
+export interface TeamProfile {
+  userId: string;
+  name: string;
+  email: string;
+  role: StaffRole;
+  active: boolean;
+  isSelf: boolean;
+}
+
+export interface TeamListResult {
+  /** false = PERFIS.sql ainda não executado no Supabase. */
+  available: boolean;
+  profiles: TeamProfile[];
+  createdAccount?: boolean;
+}
+
+export async function clientAdminTeamList(): Promise<TeamListResult> {
+  return safeFetchJson("/api/admin/team");
+}
+
+export async function clientAdminTeamCreate(payload: {
+  name: string; email: string; password: string; role: StaffRole;
+}): Promise<TeamListResult> {
+  return safeFetchJson("/api/admin/team", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function clientAdminTeamUpdate(
+  userId: string,
+  payload: { role?: StaffRole; active?: boolean; name?: string }
+): Promise<TeamListResult> {
+  return safeFetchJson(`/api/admin/team/${encodeURIComponent(userId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function clientAdminTeamRemove(userId: string): Promise<TeamListResult> {
+  return safeFetchJson(`/api/admin/team/${encodeURIComponent(userId)}`, {
+    method: "DELETE",
+  });
 }

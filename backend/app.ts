@@ -41,12 +41,16 @@ import { GoogleGenAI } from "@google/genai";
 import * as db from "../src/dbService.js";
 import type { Coupon, Order, Product } from "../src/types.js";
 
+export type StaffRole = "admin" | "gerente" | "atendente";
+
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
       authUser?: { id: string; email: string | null };
       isAdmin?: boolean;
+      staffRole?: StaffRole | null;
+      staffName?: string | null;
       adminLookupFailed?: boolean;
     }
   }
@@ -124,21 +128,40 @@ function rateLimit(maxPerMinute: number, bucket: string) {
 // ---------------------------------------------------------------------------
 // Auth: JWT do Supabase + admin via tabela `admins(user_id)`
 // ---------------------------------------------------------------------------
-const adminCache = new Map<string, { isAdmin: boolean; expiresAt: number }>();
+const adminCache = new Map<string, { role: StaffRole | null; name: string | null; expiresAt: number }>();
 
-async function lookupIsAdmin(userId: string): Promise<boolean> {
+function isMissingRoleColumn(error: any): boolean {
+  const msg = String(error?.message || "").toLowerCase();
+  return error?.code === "42703" || error?.code === "PGRST204" ||
+    (msg.includes("column") && (msg.includes("role") || msg.includes("active") || msg.includes("name")));
+}
+
+async function lookupStaff(userId: string): Promise<{ role: StaffRole | null; name: string | null }> {
   const cached = adminCache.get(userId);
-  if (cached && cached.expiresAt > Date.now()) return cached.isAdmin;
+  if (cached && cached.expiresAt > Date.now()) return { role: cached.role, name: cached.name };
+  let role: StaffRole | null = null;
+  let name: string | null = null;
   const { data, error } = await supabaseAdmin!
     .from("admins")
-    .select("user_id")
+    .select("user_id, role, name, active")
     .eq("user_id", userId)
     .maybeSingle();
-  if (error) throw error;
-  const isAdmin = Boolean(data);
-  // Cache curto (15s): revogar um admin passa a valer quase na hora.
-  adminCache.set(userId, { isAdmin, expiresAt: Date.now() + 15_000 });
-  return isAdmin;
+  if (error && isMissingRoleColumn(error)) {
+    // PERFIS.sql ainda não executado: quem está em admins continua
+    // administrador total (comportamento anterior), sem travar a loja.
+    const legacy = await supabaseAdmin!
+      .from("admins").select("user_id").eq("user_id", userId).maybeSingle();
+    if (legacy.error) throw legacy.error;
+    role = legacy.data ? "admin" : null;
+  } else if (error) {
+    throw error;
+  } else if (data && data.active !== false) {
+    role = (["admin", "gerente", "atendente"].includes(data.role) ? data.role : "admin") as StaffRole;
+    name = typeof data.name === "string" && data.name.trim() ? data.name.trim() : null;
+  }
+  // Cache curto (15s): trocar papel/revogar passa a valer quase na hora.
+  adminCache.set(userId, { role, name, expiresAt: Date.now() + 15_000 });
+  return { role, name };
 }
 
 /** Exige usuário autenticado (JWT válido do Supabase Auth). */
@@ -178,9 +201,14 @@ async function requireAuth(req: Request, res: Response, next: NextFunction) {
  */
 async function loadAdminFlag(req: Request, _res: Response, next: NextFunction) {
   req.isAdmin = false;
+  req.staffRole = null;
+  req.staffName = null;
   if (req.authUser && supabaseAdmin) {
     try {
-      req.isAdmin = await lookupIsAdmin(req.authUser.id);
+      const staff = await lookupStaff(req.authUser.id);
+      req.staffRole = staff.role;
+      req.staffName = staff.name;
+      req.isAdmin = staff.role === "admin";
     } catch (err) {
       console.error("Erro ao consultar tabela admins:", err);
       req.adminLookupFailed = true;
@@ -206,6 +234,21 @@ function requireAdmin(req: Request, res: Response, next: NextFunction) {
 
 const adminOnly = [requireAuth, loadAdminFlag, requireAdmin];
 const authenticated = [requireAuth, loadAdminFlag];
+
+/** Exige um dos papéis da equipe (backend valida; front só esconde menu). */
+function requireRole(...roles: StaffRole[]) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (req.adminLookupFailed) {
+      return res.status(503).json({ error: "Verificação de acesso indisponível no momento." });
+    }
+    if (!req.staffRole || !roles.includes(req.staffRole)) {
+      return res.status(403).json({ error: "Seu perfil não tem acesso a esta área. Fale com o administrador." });
+    }
+    return next();
+  };
+}
+const staffOnly = [requireAuth, loadAdminFlag, requireRole("admin", "gerente", "atendente")];
+const managerOnly = [requireAuth, loadAdminFlag, requireRole("admin", "gerente")];
 
 // ---------------------------------------------------------------------------
 // Helpers de validação
@@ -411,7 +454,7 @@ function parseProductFields(
   return { fields };
 }
 
-app.post("/api/products", ...adminOnly, async (req, res) => {
+app.post("/api/products", ...managerOnly, async (req, res) => {
   const parsed = parseProductFields(req.body, false);
   if ("error" in parsed) return res.status(400).json({ error: parsed.error });
   const newProduct: Product = {
@@ -453,7 +496,7 @@ app.post("/api/products", ...adminOnly, async (req, res) => {
   }
 });
 
-app.put("/api/products/:id", ...adminOnly, async (req, res) => {
+app.put("/api/products/:id", ...managerOnly, async (req, res) => {
   const parsed = parseProductFields(req.body, true);
   if ("error" in parsed) return res.status(400).json({ error: parsed.error });
   try {
@@ -472,7 +515,7 @@ app.put("/api/products/:id", ...adminOnly, async (req, res) => {
   }
 });
 
-app.delete("/api/products/:id", ...adminOnly, async (req, res) => {
+app.delete("/api/products/:id", ...managerOnly, async (req, res) => {
   try {
     const { data, error } = await supabaseAdmin!
       .from("products")
@@ -814,7 +857,7 @@ app.get("/api/store-settings", rateLimit(60, "store-settings"), async (_req, res
 });
 
 // Admin: configuração completa para o painel de Configurações da loja.
-app.get("/api/admin/store-settings", ...adminOnly, rateLimit(60, "admin-store-settings"), async (_req, res) => {
+app.get("/api/admin/store-settings", ...staffOnly, rateLimit(60, "admin-store-settings"), async (_req, res) => {
   const [{ settings, available }, whatsapp, printer] = await Promise.all([
     readShippingBanner(),
     readWhatsappNumber(),
@@ -998,7 +1041,7 @@ function parseCouponFields(
   return { fields };
 }
 
-app.get("/api/coupons", ...adminOnly, async (_req, res) => {
+app.get("/api/coupons", ...managerOnly, async (_req, res) => {
   try {
     const { data, error } = await supabaseAdmin!
       .from("coupons")
@@ -1012,7 +1055,7 @@ app.get("/api/coupons", ...adminOnly, async (_req, res) => {
   }
 });
 
-app.post("/api/coupons", ...adminOnly, async (req, res) => {
+app.post("/api/coupons", ...managerOnly, async (req, res) => {
   const parsed = parseCouponFields(req.body, false);
   if ("error" in parsed) return res.status(400).json({ error: parsed.error });
   try {
@@ -1055,10 +1098,10 @@ async function updateCouponHandler(req: Request, res: Response) {
     return res.status(500).json({ error: "Erro ao atualizar cupom." });
   }
 }
-app.put("/api/coupons/:code", ...adminOnly, updateCouponHandler);
-app.patch("/api/coupons/:code", ...adminOnly, updateCouponHandler);
+app.put("/api/coupons/:code", ...managerOnly, updateCouponHandler);
+app.patch("/api/coupons/:code", ...managerOnly, updateCouponHandler);
 
-app.delete("/api/coupons/:code", ...adminOnly, async (req, res) => {
+app.delete("/api/coupons/:code", ...managerOnly, async (req, res) => {
   const code = String(req.params.code || "").trim().toUpperCase();
   try {
     const { data, error } = await supabaseAdmin!
@@ -1204,7 +1247,7 @@ async function fetchOrderById(id: string): Promise<any | null> {
 app.get("/api/orders", ...authenticated, async (req, res) => {
   try {
     let query = supabaseAdmin!.from("orders").select("*");
-    if (!req.isAdmin) {
+    if (!req.staffRole) {
       // Cliente só enxerga os próprios pedidos (fail closed p/ legados
       // sem customer_id: não aparecem para clientes, só para admin).
       query = query.eq("customer_id", req.authUser!.id);
@@ -1480,7 +1523,7 @@ function saoPauloStamp(): string {
 app.post(
   "/api/admin/orders",
   rateLimit(60, "admin-create-order"),
-  ...adminOnly,
+  ...staffOnly,
   async (req, res) => {
     // Estoques já baixados nesta requisição, p/ reverter em qualquer erro.
     const decremented: { productId: string; quantity: number }[] = [];
@@ -1776,8 +1819,8 @@ async function updateOrderStatusHandler(req: Request, res: Response) {
 }
 
 // PUT (rota atual do front) e PATCH (semântica pedida) — só admin.
-app.put("/api/orders/:id/status", ...adminOnly, updateOrderStatusHandler);
-app.patch("/api/orders/:id/status", ...adminOnly, updateOrderStatusHandler);
+app.put("/api/orders/:id/status", ...staffOnly, updateOrderStatusHandler);
+app.patch("/api/orders/:id/status", ...staffOnly, updateOrderStatusHandler);
 
 // Comprovante PIX: dono do pedido ou admin.
 app.put("/api/orders/:id/pix-receipt", ...authenticated, async (req, res) => {
@@ -1848,8 +1891,8 @@ async function confirmPixHandler(req: Request, res: Response) {
 }
 
 // Confirmar PIX: só admin (PUT atual do front + PATCH).
-app.put("/api/orders/:id/confirm-pix", ...adminOnly, confirmPixHandler);
-app.patch("/api/orders/:id/confirm-pix", ...adminOnly, confirmPixHandler);
+app.put("/api/orders/:id/confirm-pix", ...staffOnly, confirmPixHandler);
+app.patch("/api/orders/:id/confirm-pix", ...staffOnly, confirmPixHandler);
 
 
 // ---------------------------------------------------------------------------
@@ -2326,7 +2369,7 @@ app.get("/api/chat/messages", rateLimit(60, "chat-history"), async (req, res) =>
 // ---------------------------------------------------------------------------
 // ATENDIMENTO NO ADMIN (só admin): lista, conversa, responder, marcar lida
 // ---------------------------------------------------------------------------
-app.get("/api/admin/chat", ...adminOnly, rateLimit(60, "admin-chat"), async (_req, res) => {
+app.get("/api/admin/chat", ...staffOnly, rateLimit(60, "admin-chat"), async (_req, res) => {
   if (!supabaseAdmin) return res.json({ conversations: [], available: false, unreadTotal: 0 });
   try {
     const { data, error } = await supabaseAdmin
@@ -2398,7 +2441,7 @@ app.get("/api/admin/chat", ...adminOnly, rateLimit(60, "admin-chat"), async (_re
   }
 });
 
-app.get("/api/admin/chat/:conversation_id", ...adminOnly, rateLimit(60, "admin-chat"), async (req, res) => {
+app.get("/api/admin/chat/:conversation_id", ...staffOnly, rateLimit(60, "admin-chat"), async (req, res) => {
   const conversationId = req.params.conversation_id;
   if (!isUuid(conversationId)) {
     return res.status(400).json({ error: "Conversa inválida." });
@@ -2433,7 +2476,7 @@ app.get("/api/admin/chat/:conversation_id", ...adminOnly, rateLimit(60, "admin-c
   }
 });
 
-app.post("/api/admin/chat/:conversation_id/reply", ...adminOnly, rateLimit(60, "admin-chat"), async (req, res) => {
+app.post("/api/admin/chat/:conversation_id/reply", ...staffOnly, rateLimit(60, "admin-chat"), async (req, res) => {
   const conversationId = req.params.conversation_id;
   if (!isUuid(conversationId)) {
     return res.status(400).json({ error: "Conversa inválida." });
@@ -2462,7 +2505,7 @@ app.post("/api/admin/chat/:conversation_id/reply", ...adminOnly, rateLimit(60, "
   return res.status(201).json({ message: publicChatMessage(saved[0]) });
 });
 
-app.post("/api/admin/chat/:conversation_id/read", ...adminOnly, rateLimit(60, "admin-chat"), async (req, res) => {
+app.post("/api/admin/chat/:conversation_id/read", ...staffOnly, rateLimit(60, "admin-chat"), async (req, res) => {
   const conversationId = req.params.conversation_id;
   if (!isUuid(conversationId)) {
     return res.status(400).json({ error: "Conversa inválida." });
@@ -2483,6 +2526,248 @@ app.post("/api/admin/chat/:conversation_id/read", ...adminOnly, rateLimit(60, "a
   }
 });
 
+
+// ---------------------------------------------------------------------------
+// EQUIPE E PERFIS (só administrador)
+// Papéis em public.admins.role: admin | gerente | atendente (+ name/active).
+// Sem o PERFIS.sql executado, available=false e nada é criado/alterado —
+// quem já está em admins segue administrador total (ver lookupStaff).
+// Criação de login via Supabase Auth Admin API (service_role, só servidor);
+// a senha inicial nunca é registrada em log nem devolvida na resposta.
+// ---------------------------------------------------------------------------
+interface TeamProfile {
+  userId: string;
+  name: string;
+  email: string;
+  role: StaffRole;
+  active: boolean;
+  isSelf: boolean;
+}
+
+async function fetchTeamRows(): Promise<{ available: boolean; rows: any[] }> {
+  const { data, error } = await supabaseAdmin!
+    .from("admins")
+    .select("user_id, role, name, active, created_at")
+    .order("created_at", { ascending: true });
+  if (error && isMissingRoleColumn(error)) {
+    const legacy = await supabaseAdmin!
+      .from("admins").select("user_id, created_at").order("created_at", { ascending: true });
+    if (legacy.error) throw legacy.error;
+    return {
+      available: false,
+      rows: (legacy.data || []).map((r: any) => ({ ...r, role: "admin", name: null, active: true })),
+    };
+  }
+  if (error) throw error;
+  return { available: true, rows: data || [] };
+}
+
+async function toTeamProfiles(rows: any[], selfId: string): Promise<TeamProfile[]> {
+  const profiles: TeamProfile[] = [];
+  for (const row of rows) {
+    let email = "";
+    let metaName = "";
+    try {
+      const { data } = await supabaseAdmin!.auth.admin.getUserById(row.user_id);
+      email = data?.user?.email || "";
+      metaName = (data?.user?.user_metadata?.name as string) || "";
+    } catch { /* e-mail fica vazio; perfil continua listado pelo id */ }
+    profiles.push({
+      userId: row.user_id,
+      name: (typeof row.name === "string" && row.name.trim()) || metaName || email || "Sem nome",
+      email,
+      role: (["admin", "gerente", "atendente"].includes(row.role) ? row.role : "admin") as StaffRole,
+      active: row.active !== false,
+      isSelf: row.user_id === selfId,
+    });
+  }
+  return profiles;
+}
+
+const TEAM_UNAVAILABLE = {
+  error: "Perfis ainda não ativados no banco. Execute o arquivo PERFIS.sql no SQL Editor do Supabase e tente de novo.",
+};
+
+app.get("/api/admin/team", ...adminOnly, rateLimit(60, "admin-team"), async (req, res) => {
+  try {
+    const { available, rows } = await fetchTeamRows();
+    return res.json({ available, profiles: await toTeamProfiles(rows, req.authUser!.id) });
+  } catch (error) {
+    console.error("Erro ao listar equipe:", error);
+    return res.status(500).json({ error: "Erro ao listar a equipe." });
+  }
+});
+
+app.post("/api/admin/team", ...adminOnly, rateLimit(10, "admin-team-create"), async (req, res) => {
+  try {
+    const { available, rows } = await fetchTeamRows();
+    if (!available) return res.status(503).json(TEAM_UNAVAILABLE);
+    const body = isRecord(req.body) ? req.body : {};
+    const name = cleanString(body.name, 120);
+    const emailRaw = cleanString(body.email, 254);
+    const email = emailRaw ? emailRaw.toLowerCase() : null;
+    const password = typeof body.password === "string" ? body.password : "";
+    const role = body.role;
+    if (!name) return res.status(400).json({ error: "Informe o nome da pessoa." });
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: "Informe um e-mail válido." });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ error: "A senha inicial precisa de pelo menos 6 caracteres." });
+    }
+    if (!["admin", "gerente", "atendente"].includes(role as string)) {
+      return res.status(400).json({ error: "Escolha o papel: atendente, gerente ou administrador." });
+    }
+
+    // Cria o login já confirmado. Se o e-mail já tiver conta (ex.: cliente
+    // da loja), aproveita a conta existente e só concede o papel — a senha
+    // informada não altera a senha atual dessa conta.
+    let userId: string | null = null;
+    let createdAccount = false;
+    const { data: created, error: createError } = await supabaseAdmin!.auth.admin.createUser({
+      email,
+      password,
+      email_confirm: true,
+      user_metadata: { name },
+    });
+    if (created?.user) {
+      userId = created.user.id;
+      createdAccount = true;
+    } else {
+      const msg = String(createError?.message || "").toLowerCase();
+      if (!msg.includes("already") && !msg.includes("exists") && !msg.includes("registered")) {
+        console.error("Erro ao criar usuário da equipe:", createError);
+        return res.status(400).json({ error: "Não foi possível criar o login. Confira o e-mail e tente de novo." });
+      }
+      const { data: list } = await supabaseAdmin!.auth.admin.listUsers({ page: 1, perPage: 1000 });
+      const existing = (list?.users || []).find(u => (u.email || "").toLowerCase() === email);
+      if (!existing) {
+        return res.status(400).json({ error: "Este e-mail já tem conta, mas não foi localizado. Confira e tente de novo." });
+      }
+      userId = existing.id;
+    }
+
+    if (rows.some((r: any) => r.user_id === userId)) {
+      return res.status(409).json({ error: "Esta pessoa já faz parte da equipe. Troque o papel na lista abaixo." });
+    }
+
+    const { error: insertError } = await supabaseAdmin!
+      .from("admins")
+      .insert({ user_id: userId, role, name, active: true });
+    if (insertError) {
+      console.error("Erro ao conceder papel da equipe:", insertError);
+      if (createdAccount) {
+        // Sem papel, o login novo não serve: desfaz para não deixar órfão.
+        await supabaseAdmin!.auth.admin.deleteUser(userId).catch(() => {});
+      }
+      return res.status(500).json({ error: "Não foi possível salvar o perfil. Tente de novo." });
+    }
+    adminCache.delete(userId);
+    const { rows: fresh } = await fetchTeamRows();
+    return res.status(201).json({
+      available: true,
+      createdAccount,
+      profiles: await toTeamProfiles(fresh, req.authUser!.id),
+    });
+  } catch (error) {
+    console.error("Erro ao criar perfil da equipe:", error);
+    return res.status(500).json({ error: "Erro ao criar o perfil." });
+  }
+});
+
+async function guardLastAdmin(
+  rows: any[], targetId: string, nextRole: StaffRole | null, nextActive: boolean
+): Promise<string | null> {
+  const target = rows.find((r: any) => r.user_id === targetId);
+  if (!target) return "Perfil não encontrado na equipe.";
+  const wasActiveAdmin = target.role === "admin" && target.active !== false;
+  const staysActiveAdmin = nextRole === "admin" && nextActive;
+  if (wasActiveAdmin && !staysActiveAdmin) {
+    const activeAdmins = rows.filter((r: any) => r.role === "admin" && r.active !== false).length;
+    if (activeAdmins <= 1) {
+      return "Não dá para remover/rebaixar o último administrador. Promova outra pessoa antes.";
+    }
+  }
+  return null;
+}
+
+app.patch("/api/admin/team/:userId", ...adminOnly, rateLimit(30, "admin-team"), async (req, res) => {
+  try {
+    const { available, rows } = await fetchTeamRows();
+    if (!available) return res.status(503).json(TEAM_UNAVAILABLE);
+    const targetId = req.params.userId;
+    const target = rows.find((r: any) => r.user_id === targetId);
+    if (!target) return res.status(404).json({ error: "Perfil não encontrado na equipe." });
+    const body = isRecord(req.body) ? req.body : {};
+    const fields: Record<string, unknown> = {};
+    let nextRole: StaffRole = target.role;
+    let nextActive: boolean = target.active !== false;
+    if (body.role !== undefined) {
+      if (!["admin", "gerente", "atendente"].includes(body.role as string)) {
+        return res.status(400).json({ error: "Papel inválido: atendente, gerente ou administrador." });
+      }
+      nextRole = body.role as StaffRole;
+      fields.role = nextRole;
+    }
+    if (body.active !== undefined) {
+      if (typeof body.active !== "boolean") {
+        return res.status(400).json({ error: "Informe se o acesso fica ativo ou desativado." });
+      }
+      nextActive = body.active;
+      fields.active = nextActive;
+    }
+    if (body.name !== undefined) {
+      const name = cleanString(body.name, 120);
+      if (!name) return res.status(400).json({ error: "Nome inválido." });
+      fields.name = name;
+    }
+    if (Object.keys(fields).length === 0) {
+      return res.status(400).json({ error: "Nada para alterar neste perfil." });
+    }
+    if (targetId === req.authUser!.id && (nextRole !== "admin" || !nextActive)) {
+      return res.status(400).json({ error: "Você não pode rebaixar nem desativar o seu próprio acesso." });
+    }
+    const guard = await guardLastAdmin(rows, targetId, nextRole, nextActive);
+    if (guard) return res.status(400).json({ error: guard });
+
+    const { error } = await supabaseAdmin!.from("admins").update(fields).eq("user_id", targetId);
+    if (error) throw error;
+    adminCache.delete(targetId);
+    const { rows: fresh } = await fetchTeamRows();
+    return res.json({ available: true, profiles: await toTeamProfiles(fresh, req.authUser!.id) });
+  } catch (error) {
+    console.error("Erro ao alterar perfil da equipe:", error);
+    return res.status(500).json({ error: "Erro ao alterar o perfil." });
+  }
+});
+
+app.delete("/api/admin/team/:userId", ...adminOnly, rateLimit(30, "admin-team"), async (req, res) => {
+  try {
+    const { available, rows } = await fetchTeamRows();
+    if (!available) return res.status(503).json(TEAM_UNAVAILABLE);
+    const targetId = req.params.userId;
+    if (!rows.some((r: any) => r.user_id === targetId)) {
+      return res.status(404).json({ error: "Perfil não encontrado na equipe." });
+    }
+    if (targetId === req.authUser!.id) {
+      return res.status(400).json({ error: "Você não pode remover o seu próprio acesso." });
+    }
+    const guard = await guardLastAdmin(rows, targetId, null, false);
+    if (guard) return res.status(400).json({ error: guard });
+
+    // Remove só o acesso à equipe; a conta de login continua existindo
+    // (a pessoa volta a ser cliente comum, sem entrar no /admin).
+    const { error } = await supabaseAdmin!.from("admins").delete().eq("user_id", targetId);
+    if (error) throw error;
+    adminCache.delete(targetId);
+    const { rows: fresh } = await fetchTeamRows();
+    return res.json({ available: true, profiles: await toTeamProfiles(fresh, req.authUser!.id) });
+  } catch (error) {
+    console.error("Erro ao remover perfil da equipe:", error);
+    return res.status(500).json({ error: "Erro ao remover o perfil." });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // AUTH / PERFIL
 // Login e cadastro são do Supabase Auth (front usa supabase.auth e manda o
@@ -2493,6 +2778,8 @@ app.get("/api/auth/me", ...authenticated, (req, res) => {
     id: req.authUser!.id,
     email: req.authUser!.email,
     isAdmin: Boolean(req.isAdmin),
+    staffRole: req.staffRole ?? null,
+    staffName: req.staffName ?? null,
   });
 });
 

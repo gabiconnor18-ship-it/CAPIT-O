@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import type { ManualOrderPayload, AdminChatConversation, ChatApiMessage } from '../supabase';
+import type { ManualOrderPayload, AdminChatConversation, ChatApiMessage, StaffRole } from '../supabase';
+import { STAFF_ROLE_LABEL } from '../supabase';
+import { TeamModule } from './TeamModule';
 import {
   clientAdminChatList, clientAdminChatConversation,
   clientAdminChatReply, clientAdminChatMarkRead,
@@ -13,7 +15,7 @@ import {
   Package, Boxes, CheckCircle2, Clock, FileText, Pencil, Plus, Trash2, X,
   Search, Download, ShieldCheck, LogOut, AlertTriangle, ArrowUpDown, Menu,
   DollarSign, ShoppingBag, Receipt, PackageCheck, RefreshCw, Eye, MapPin,
-  ChevronRight, Store, Bike, Minus, User, Phone, MessageCircle, Send, ArrowLeft, Settings, Truck, Printer,
+  ChevronRight, Store, Bike, Minus, User, Phone, MessageCircle, Send, ArrowLeft, Settings, Truck, Printer, Users,
 } from 'lucide-react';
 
 /**
@@ -25,7 +27,22 @@ import {
  * Usado SOMENTE pelo app de administração — nunca pelo app do cliente.
  */
 
-type ModuleId = 'home' | 'pdv' | 'history' | 'billing' | 'reports' | 'finance' | 'catalog' | 'stock' | 'chat' | 'settings';
+type ModuleId = 'home' | 'pdv' | 'history' | 'billing' | 'reports' | 'finance' | 'catalog' | 'stock' | 'chat' | 'settings' | 'team';
+
+/** Módulos por papel (o backend valida de novo em cada rota). */
+const MODULE_ROLES: Record<ModuleId, StaffRole[]> = {
+  home: ['admin', 'gerente', 'atendente'],
+  pdv: ['admin', 'gerente', 'atendente'],
+  history: ['admin', 'gerente', 'atendente'],
+  chat: ['admin', 'gerente', 'atendente'],
+  billing: ['admin', 'gerente'],
+  reports: ['admin', 'gerente'],
+  finance: ['admin', 'gerente'],
+  catalog: ['admin', 'gerente'],
+  stock: ['admin', 'gerente'],
+  settings: ['admin'],
+  team: ['admin'],
+};
 type PeriodId = 'today' | '7d' | '30d' | 'month' | 'all';
 
 const PERIODS: { id: PeriodId; label: string }[] = [
@@ -193,7 +210,8 @@ function matchesSearch(o: Order, q: string) {
 interface MenuItem { id: ModuleId; label: string; icon: React.ReactNode; badge?: number; }
 interface MenuGroup { title?: string; items: MenuItem[]; }
 
-export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }> = ({ userEmail, onLogout }) => {
+export const AdminPanel: React.FC<{ userEmail?: string; userName?: string; staffRole?: StaffRole; onLogout?: () => void }> = ({ userEmail, userName, staffRole: staffRoleProp = 'admin', onLogout }) => {
+  const staffRole = staffRoleProp as StaffRole;
   const { products, addProduct, updateProduct, deleteProduct, orders, refreshOrders, addManualOrder, confirmPixPayment, updateOrderStatus, coupons, addCoupon, toggleCouponStatus, deleteCoupon } = useApp();
   const [module, setModule] = useState<ModuleId>('home');
   const [period, setPeriod] = useState<PeriodId>('today');
@@ -350,6 +368,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
       { id: 'reports', label: 'Relatórios e Gestão', icon: <FileBarChart className="w-4 h-4" /> },
       { id: 'finance', label: 'Financeiro', icon: <Wallet className="w-4 h-4" /> },
       { id: 'settings', label: 'Configurações da loja', icon: <Settings className="w-4 h-4" /> },
+      { id: 'team', label: 'Equipe e perfis', icon: <Users className="w-4 h-4" /> },
     ]},
     { title: 'Catálogo e Cadastros', items: [
       { id: 'catalog', label: 'Catálogo de produtos', icon: <Package className="w-4 h-4" /> },
@@ -358,8 +377,15 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
   ];
 
   const visibleGroups = groups
-    .map(g => ({ ...g, items: g.items.filter(i => i.label.toLowerCase().includes(menuSearch.toLowerCase())) }))
+    .map(g => ({ ...g, items: g.items.filter(i =>
+      MODULE_ROLES[i.id].includes(staffRole) &&
+      i.label.toLowerCase().includes(menuSearch.toLowerCase())) }))
     .filter(g => g.items.length > 0);
+
+  // Papel sem acesso ao módulo aberto (ex.: trocou de papel): volta ao Início.
+  useEffect(() => {
+    if (!MODULE_ROLES[module].includes(staffRole)) setModule('home');
+  }, [module, staffRole]);
 
   const go = (id: ModuleId) => { setModule(id); setMenuOpen(false); };
 
@@ -371,7 +397,9 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
         </span>
         <div className="min-w-0 flex-1">
           <p className="text-sm font-black tracking-tight leading-tight">Capitão Embalagens</p>
-          <p className="text-[11px] text-blue-200 truncate">{userEmail || 'Administração'}</p>
+          <p className="text-[11px] text-blue-200 truncate">
+            {userName ? `${userName} · ` : ''}{STAFF_ROLE_LABEL[staffRole]}{userEmail ? ` · ${userEmail}` : ''}
+          </p>
         </div>
         <button type="button" onClick={() => setMenuOpen(false)} className="lg:hidden p-1.5 rounded-lg hover:bg-white/10 cursor-pointer" aria-label="Fechar menu">
           <X className="w-5 h-5" />
@@ -430,7 +458,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
     home: 'Início', pdv: 'PDV - Frente de Caixa', history: 'Histórico de Pedidos',
     billing: 'Faturamento Diário', reports: 'Relatórios e Gestão', finance: 'Financeiro',
     catalog: 'Catálogo de produtos', stock: 'Estoque', chat: 'Atendimento',
-    settings: 'Configurações da loja',
+    settings: 'Configurações da loja', team: 'Equipe e perfis',
   };
 
   return (
@@ -479,7 +507,7 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
           )}
 
           {module === 'home' && (
-            <HomeModule go={go} pendingCount={pendingCount} lowStockCount={lowStockCount} />
+            <HomeModule go={go} pendingCount={pendingCount} lowStockCount={lowStockCount} staffRole={staffRole} />
           )}
           {module === 'pdv' && (
             <PdvModule
@@ -521,8 +549,11 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
           {module === 'chat' && (
             <ChatModule onUnreadChange={setChatUnread} />
           )}
-          {module === 'settings' && (
+          {module === 'settings' && staffRole === 'admin' && (
             <SettingsModule printerSettings={printerSettings} onPrinterSettingsChange={setPrinterSettings} onPrintTest={(settings) => printOrder(null, settings)} />
+          )}
+          {module === 'team' && staffRole === 'admin' && (
+            <TeamModule />
           )}
         </main>
       </div>
@@ -533,8 +564,8 @@ export const AdminPanel: React.FC<{ userEmail?: string; onLogout?: () => void }>
 
 /* ---------------- Início: atalhos ---------------- */
 
-function HomeModule({ go, pendingCount, lowStockCount }: {
-  go: (id: ModuleId) => void; pendingCount: number; lowStockCount: number;
+function HomeModule({ go, pendingCount, lowStockCount, staffRole }: {
+  go: (id: ModuleId) => void; pendingCount: number; lowStockCount: number; staffRole: StaffRole;
 }) {
   const shortcuts: { id: ModuleId; title: string; desc: string; icon: React.ReactNode; border: string; badge?: string }[] = [
     {
@@ -570,6 +601,11 @@ function HomeModule({ go, pendingCount, lowStockCount }: {
       icon: <Settings className="w-7 h-7 text-slate-600" />, border: 'border-l-slate-500',
     },
     {
+      id: 'team', title: 'Equipe e perfis',
+      desc: 'Criar atendente, gerente e administrador; trocar papel e remover acesso.',
+      icon: <Users className="w-7 h-7 text-indigo-600" />, border: 'border-l-indigo-500',
+    },
+    {
       id: 'reports', title: 'Relatórios e Gestão',
       desc: 'Produtos mais vendidos por quantidade e exportação CSV.',
       icon: <FileBarChart className="w-7 h-7 text-rose-600" />, border: 'border-l-rose-500',
@@ -582,7 +618,7 @@ function HomeModule({ go, pendingCount, lowStockCount }: {
         <p className="text-sm text-gray-500">Selecione um atalho para começar</p>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {shortcuts.map(s => (
+        {shortcuts.filter(s => MODULE_ROLES[s.id].includes(staffRole)).map(s => (
           <button
             key={s.id}
             type="button"

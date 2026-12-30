@@ -6,10 +6,11 @@ import { ShieldCheck, Lock, Mail, Eye, EyeOff, AlertCircle } from 'lucide-react'
 /**
  * Aplicativo de ADMINISTRAÇÃO da Capitão Embalagens (rota /admin).
  * Separado do app do cliente: login próprio, sem cadastro, e só entra
- * quem está na tabela `admins` — conta comum é deslogada com erro.
+ * quem está na tabela `admins` (atendente/gerente/admin) — cliente comum
+ * é deslogado com erro.
  */
 function AdminContent() {
-  const { authConfigured, authReady, isLogged, isAdmin, user, loginCustomer, logoutCustomer } = useApp();
+  const { authConfigured, authReady, isLogged, staffRole, user, loginCustomer, logoutCustomer } = useApp();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -19,12 +20,12 @@ function AdminContent() {
 
   // Sessão existente de conta que não é admin: desloga e avisa.
   useEffect(() => {
-    if (authReady && isLogged && !isAdmin && !rejectingRef.current) {
+    if (authReady && isLogged && !staffRole && !rejectingRef.current) {
       rejectingRef.current = true;
       setError("Esta conta não tem acesso de administração.");
       void logoutCustomer().finally(() => { rejectingRef.current = false; });
     }
-  }, [authReady, isLogged, isAdmin, logoutCustomer]);
+  }, [authReady, isLogged, staffRole, logoutCustomer]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,7 +41,7 @@ function AdminContent() {
     setBusy(true);
     try {
       const result = await loginCustomer(email.trim(), password);
-      if (!result.isAdmin) {
+      if (!result.staffRole) {
         rejectingRef.current = true;
         await logoutCustomer();
         rejectingRef.current = false;
@@ -66,7 +67,7 @@ function AdminContent() {
     );
   }
 
-  if (!isLogged || !isAdmin) {
+  if (!isLogged || !staffRole) {
     return (
       <div className="min-h-screen bg-gray-950 flex items-center justify-center p-4">
         <div className="w-full max-w-sm bg-gray-900 border border-amber-500/50 rounded-3xl shadow-2xl p-6 space-y-4 text-center">
@@ -75,7 +76,7 @@ function AdminContent() {
           </div>
           <div>
             <h1 className="text-base font-black text-white tracking-tight">Capitão Embalagens — Administração</h1>
-            <p className="text-[11px] text-gray-300 mt-1">Área restrita da equipe. Entre com a conta de administrador da loja.</p>
+            <p className="text-[11px] text-gray-300 mt-1">Área restrita da equipe. Entre com sua conta de atendente, gerente ou administrador.</p>
           </div>
 
           {error && (
@@ -93,7 +94,7 @@ function AdminContent() {
 
           <form onSubmit={handleSubmit} className="space-y-3 text-left">
             <div className="space-y-1">
-              <label className="text-[10px] uppercase font-extrabold text-gray-300 tracking-wider">E-mail do administrador</label>
+              <label className="text-[10px] uppercase font-extrabold text-gray-300 tracking-wider">E-mail da equipe</label>
               <div className="relative">
                 <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
                 <input
@@ -136,7 +137,7 @@ function AdminContent() {
               disabled={!authConfigured || busy}
               className="w-full bg-gradient-to-r from-amber-400 to-amber-500 text-slate-900 font-extrabold py-2.5 rounded-2xl text-xs shadow-md shadow-amber-500/20 transition-all mt-4 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
-              {!authConfigured ? "Login indisponível" : busy ? "Aguarde..." : "Entrar como Administração"}
+              {!authConfigured ? "Login indisponível" : busy ? "Aguarde..." : "Entrar"}
             </button>
           </form>
         </div>
@@ -144,9 +145,9 @@ function AdminContent() {
     );
   }
 
-  // Logado como admin: sistema de gestão com menu lateral (AdminPanel).
+  // Logado como equipe: sistema de gestão com menu conforme o papel.
   return (
-    <AdminPanel userEmail={user.email} onLogout={() => void logoutCustomer()} />
+    <AdminPanel userEmail={user.email} userName={user.name} staffRole={staffRole} onLogout={() => void logoutCustomer()} />
   );
 }
 

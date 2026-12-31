@@ -104,6 +104,8 @@ export interface Order {
     cancelledByName?: string;
     cancelledByRole?: string;
     cancelledAt?: string;
+    /** Marketplace aceito com a loja fechada: entregar na reabertura. */
+    marketplaceHold?: boolean;
     /** Motoboy atribuído à entrega (snapshot sem CPF/PIX). */
     courier?: OrderCourier;
     /** Quem entregou (gravado ao concluir a entrega). */
@@ -225,7 +227,22 @@ export const DEFAULT_SHIPPING_BANNER: ShippingBannerSettings = {
  */
 export type DeliveryOptionId =
   | 'retirada' | 'balcao' | 'entrega_local' | 'mercado_livre'
-  | 'shopee' | 'expresso' | 'transportadora';
+  | 'shopee' | 'ifood' | 'expresso' | 'transportadora';
+
+/** Marketplace aceito mesmo com a loja fechada (entrega na reabertura). */
+export const MARKETPLACE_DELIVERY_IDS: DeliveryOptionId[] = ['mercado_livre', 'ifood'];
+export const isMarketplaceDelivery = (id: string) =>
+  (MARKETPLACE_DELIVERY_IDS as string[]).includes(id);
+
+/** Loja aberta/fechada (interruptor do admin; padrão aberta). */
+export interface StoreStatus {
+  open: boolean;
+  closedMessage: string;
+}
+export const DEFAULT_STORE_STATUS: StoreStatus = {
+  open: true,
+  closedMessage: 'Estamos fechados no momento. Pedidos pelo Mercado Livre e iFood são aceitos e entregues quando a loja reabrir.',
+};
 
 export interface DeliveryOption {
   id: DeliveryOptionId;
@@ -234,14 +251,16 @@ export interface DeliveryOption {
   fee: number;
   enabled: boolean;
   requiresAddress: boolean;
+  marketplace?: boolean;
 }
 
 export const DEFAULT_DELIVERY_OPTIONS: DeliveryOption[] = [
   { id: 'retirada', label: 'Retirada na Loja', desc: 'Você retira na loja, sem custo de frete', fee: 0, enabled: true, requiresAddress: false },
   { id: 'balcao', label: 'Balcão', desc: 'Atendimento e retirada direto no balcão da loja', fee: 0, enabled: true, requiresAddress: false },
   { id: 'entrega_local', label: 'Entrega Local', desc: 'Entrega feita pela própria loja na região', fee: 10, enabled: true, requiresAddress: true },
-  { id: 'mercado_livre', label: 'Mercado Livre', desc: 'Envio pelo Mercado Livre (Mercado Envios)', fee: 19.9, enabled: true, requiresAddress: true },
+  { id: 'mercado_livre', label: 'Mercado Livre', desc: 'Envio pelo Mercado Livre (Mercado Envios)', fee: 19.9, enabled: true, requiresAddress: true, marketplace: true },
   { id: 'shopee', label: 'Shopee', desc: 'Envio pela Shopee (Shopee Xpress)', fee: 19.9, enabled: true, requiresAddress: true },
+  { id: 'ifood', label: 'iFood', desc: 'Pedido pelo iFood, entregue pela loja', fee: 19.9, enabled: true, requiresAddress: true, marketplace: true },
   { id: 'expresso', label: 'Expresso', desc: 'Envio expresso, prazo confirmado pela loja', fee: 29.9, enabled: true, requiresAddress: true },
   { id: 'transportadora', label: 'Transportadora', desc: 'Envio por transportadora, prazo confirmado pela loja', fee: 19.9, enabled: true, requiresAddress: true },
 ];

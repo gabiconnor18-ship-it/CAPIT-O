@@ -6,7 +6,7 @@ import {
   ShieldCheck, QrCode, CheckCircle2, Ticket, Clock, Copy, Check, X,
   MapPin, AlertTriangle, Zap, Banknote, Receipt, NotebookPen, Gift, Lightbulb, Package
 } from 'lucide-react';
-import { Coupon } from '../types';
+import { Coupon, isMarketplaceDelivery } from '../types';
 import { clientGetPaymentConfig, clientGetStoreSettings } from '../supabase';
 import type { ReceivingPixPublic } from '../types';
 import { AddressForm, formatAddress } from './AddressForm';
@@ -34,6 +34,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
     validateCoupon,
     clearCart,
     deliveryOptions,
+    storeStatus,
     isLogged,
     addAddress
   } = useApp();
@@ -88,6 +89,9 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
 
   const chosenDelivery =
     deliveryOptions.find(o => o.id === deliveryOption) || deliveryOptions[0];
+  const storeClosed = !storeStatus.open;
+  const chosenIsMarketplace = chosenDelivery ? isMarketplaceDelivery(chosenDelivery.id) : false;
+  const blockedByClosedStore = storeClosed && !chosenIsMarketplace;
   const isPickup = chosenDelivery ?!chosenDelivery.requiresAddress : true;
   const needsAddress =!isPickup && user.addresses.length === 0;
   const selectedAddressValid = user.addresses.some(a => a.id === selectedAddressId);
@@ -112,6 +116,16 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
       setDeliveryOption(deliveryOptions[0].id);
     }
   }, [deliveryOptions, deliveryOption]);
+
+  // Loja fechada: só Mercado Livre/iFood finalizam; troca a seleção
+  // bloqueada pela primeira opção marketplace ligada, se houver.
+  useEffect(() => {
+    if (!storeClosed) return;
+    const current = deliveryOptions.find(o => o.id === deliveryOption);
+    if (current && isMarketplaceDelivery(current.id)) return;
+    const marketplace = deliveryOptions.find(o => isMarketplaceDelivery(o.id));
+    if (marketplace) setDeliveryOption(marketplace.id);
+  }, [storeClosed, deliveryOptions, deliveryOption]);
 
   // PIX só é oferecido se o Mercado Pago estiver configurado no servidor.
   useEffect(() => {
@@ -230,6 +244,10 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
 
   const handleFinalizeOrder = async () => {
     setOrderError("");
+    if (blockedByClosedStore) {
+      setOrderError(`Loja fechada no momento. ${storeStatus.closedMessage} Escolha Mercado Livre ou iFood para o pedido ser aceito e entregue quando a loja reabrir.`);
+      return;
+    }
     if (!isLogged) {
       // Sem login não cria pedido: abre o login com aviso claro e
       // mantém carrinho e opções escolhidas para finalizar depois.
@@ -534,6 +552,18 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
           >
             {/* Options configuration */}
             <div className="lg:col-span-2 space-y-4">
+              {storeClosed && (
+                <div role="alert" className="bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 rounded-3xl p-4 space-y-1">
+                  <p className="text-sm font-extrabold text-red-700 dark:text-red-300 flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4" aria-hidden="true" /> Loja fechada no momento
+                  </p>
+                  <p className="text-xs text-red-700/90 dark:text-red-200/90 leading-relaxed">
+                    {storeStatus.closedMessage} Você pode montar o carrinho normalmente.
+                    Pedidos pelo <strong>Mercado Livre</strong> ou <strong>iFood</strong> são
+                    aceitos agora e a separação/entrega acontece quando a loja reabrir.
+                  </p>
+                </div>
+              )}
               {/* 1. Address Section */}
               <div className="bg-white dark:bg-gray-800 rounded-3xl p-4 border border-slate-100 dark:border-gray-700 shadow-xs space-y-3">
                 <h3 className="text-sm font-semibold text-gray-900 dark:text-white tracking-tight flex items-center gap-1.5">
@@ -626,29 +656,46 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
 
                 <p className="text-[11px] text-gray-500 dark:text-gray-400">
                   Escolha como quer receber: retirada/balcão na loja ou envio por
-                  Entrega Local, Mercado Livre, Shopee, Expresso ou Transportadora.
+                  Entrega Local, Mercado Livre, Shopee, iFood, Expresso ou Transportadora.
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {deliveryOptions.map(opt => (
+                  {deliveryOptions.map(opt => {
+                    const blocked = storeClosed && !isMarketplaceDelivery(opt.id);
+                    return (
                     <div
                       key={opt.id}
-                      onClick={() => setDeliveryOption(opt.id)}
-                      className={`p-3 rounded-xl border cursor-pointer transition-all text-left flex flex-col justify-between ${
-                        deliveryOption === opt.id
-                          ? 'border-[#1565C0] bg-[#1565C0]/5 dark:bg-[#1565C0]/10'
-                          : 'border-gray-200 dark:border-gray-700 hover:border-gray-300'
+                      onClick={() => { if (!blocked) setDeliveryOption(opt.id); }}
+                      aria-disabled={blocked}
+                      className={`p-3 rounded-xl border transition-all text-left flex flex-col justify-between ${
+                        blocked
+                          ? 'border-gray-200 dark:border-gray-700 opacity-45 cursor-not-allowed'
+                          : deliveryOption === opt.id
+                            ? 'border-[#1565C0] bg-[#1565C0]/5 dark:bg-[#1565C0]/10 cursor-pointer'
+                            : 'border-gray-200 dark:border-gray-700 hover:border-gray-300 cursor-pointer'
                       }`}
                     >
                       <div>
                         <p className="text-xs font-semibold text-gray-850 dark:text-white leading-tight">{opt.label}</p>
                         <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">{opt.desc}</p>
+                        {storeClosed && isMarketplaceDelivery(opt.id) && (
+                          <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 mt-1">Aceito com a loja fechada — entrega quando reabrir</p>
+                        )}
+                        {blocked && (
+                          <p className="text-[10px] font-bold text-red-600 dark:text-red-400 mt-1">Indisponível com a loja fechada</p>
+                        )}
                       </div>
                       <span className="text-xs font-bold text-[#1565C0] dark:text-blue-400 mt-3 block">
                         {opt.fee === 0 ? "GRÁTIS" : `R$ ${opt.fee.toFixed(2)}`}
                       </span>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
+                {storeClosed && chosenIsMarketplace && (
+                  <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/40 rounded-xl p-2.5">
+                    Pedido {chosenDelivery?.label} aceito mesmo com a loja fechada: a separação e a entrega acontecem quando a loja reabrir.
+                  </p>
+                )}
               </div>
 
               {/* 3. Payment Option Selection */}
@@ -846,7 +893,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                 )}
                 <button
                   onClick={handleFinalizeOrder}
-                  disabled={placingOrder}
+                  disabled={placingOrder || blockedByClosedStore}
                   className="w-full bg-[#1565C0] hover:bg-[#1565C0]/90 disabled:opacity-50 text-white font-semibold py-3 rounded-xl text-xs sm:text-sm text-center shadow-xs cursor-pointer transition-all flex items-center justify-center gap-2 active:scale-95"
                 >
                   <ShieldCheck className="w-5 h-5 text-[#FBC02D]" />
@@ -854,6 +901,8 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                     ? "Registrando pedido..."
                     :!isLogged
                       ? "Entrar para finalizar o pedido"
+                    : blockedByClosedStore
+                      ? "Loja fechada no momento"
                     : (!isPickup && !selectedAddressValid
                       ? "Cadastrar endereço para finalizar"
                       : "Confirmar e Finalizar Pedido")}</span>

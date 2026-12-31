@@ -348,7 +348,12 @@ function parseCpfOnInvoice(
 // que fica gravado no pedido (delivery_option) e sai na comanda.
 type DeliveryOptionId =
   | "retirada" | "balcao" | "entrega_local" | "mercado_livre"
-  | "shopee" | "expresso" | "transportadora";
+  | "shopee" | "ifood" | "expresso" | "transportadora";
+
+/** Marketplace aceito mesmo com a loja fechada (entrega só na reabertura). */
+const MARKETPLACE_DELIVERY_IDS: DeliveryOptionId[] = ["mercado_livre", "ifood"];
+const isMarketplaceDelivery = (id: DeliveryOptionId) =>
+  MARKETPLACE_DELIVERY_IDS.includes(id);
 
 interface DeliveryOptionDef {
   id: DeliveryOptionId;
@@ -364,6 +369,7 @@ const DELIVERY_OPTION_DEFS: DeliveryOptionDef[] = [
   { id: "entrega_local", label: "Entrega Local", desc: "Entrega feita pela própria loja na região", defaultFee: 10, requiresAddress: true },
   { id: "mercado_livre", label: "Mercado Livre", desc: "Envio pelo Mercado Livre (Mercado Envios)", defaultFee: 19.9, requiresAddress: true },
   { id: "shopee", label: "Shopee", desc: "Envio pela Shopee (Shopee Xpress)", defaultFee: 19.9, requiresAddress: true },
+  { id: "ifood", label: "iFood", desc: "Pedido pelo iFood, entregue pela loja", defaultFee: 19.9, requiresAddress: true },
   { id: "expresso", label: "Expresso", desc: "Envio expresso, prazo confirmado pela loja", defaultFee: 29.9, requiresAddress: true },
   { id: "transportadora", label: "Transportadora", desc: "Envio por transportadora, prazo confirmado pela loja", defaultFee: 19.9, requiresAddress: true },
 ];
@@ -430,8 +436,12 @@ function parseDeliverySettings(
     }
     settings.push({ id: def.id, fee: round2(fee), enabled: entry.enabled });
   }
-  if (settings.length !== DELIVERY_OPTION_DEFS.length) {
-    return { error: "Envie a configuração completa das opções de entrega." };
+  // Configuração antiga pode não ter opção nova (ex.: iFood): completa
+  // com o padrão em vez de invalidar tudo que o admin já configurou.
+  for (const def of DELIVERY_OPTION_DEFS) {
+    if (!seen.has(def.id)) {
+      settings.push({ id: def.id, fee: def.defaultFee, enabled: true });
+    }
   }
   if (!settings.some(s => s.enabled)) {
     return { error: "Deixe pelo menos uma opção de entrega ligada." };
@@ -490,6 +500,7 @@ function deliveryOptionsPayload(options: ResolvedDeliveryOption[], onlyEnabled: 
       fee: o.fee,
       enabled: o.enabled,
       requiresAddress: o.requiresAddress,
+      marketplace: isMarketplaceDelivery(o.id),
     }));
 }
 
@@ -1257,17 +1268,66 @@ function holidayNoticePublic(n: HolidayNotice) {
   return { text: n.text, expiresAt: n.expiresAt };
 }
 
+// ---------------------------------------------------------------------------
+// Loja aberta/fechada (store_settings.store_status) — interruptor do admin.
+// Padrão: ABERTA. Fechada: checkout direto do site é recusado no servidor;
+// Mercado Livre e iFood continuam aceitos, com separação/entrega só quando
+// a loja reabrir (flag marketplaceHold no pedido). Pedido manual da equipe
+// no PDV continua funcionando (equipe decide). Sem SQL novo.
+// ---------------------------------------------------------------------------
+const STORE_STATUS_KEY = "store_status";
+const STORE_CLOSED_MESSAGE_MAX = 220;
+const DEFAULT_CLOSED_MESSAGE =
+  "Estamos fechados no momento. Pedidos pelo Mercado Livre e iFood são aceitos e entregues quando a loja reabrir.";
+
+interface StoreStatus { open: boolean; closedMessage: string; }
+const DEFAULT_STORE_STATUS: StoreStatus = { open: true, closedMessage: DEFAULT_CLOSED_MESSAGE };
+
+function parseStoreStatus(raw: unknown): { status: StoreStatus } | { error: string } {
+  if (!isRecord(raw)) return { error: "Status da loja inválido." };
+  if (typeof raw.open !== "boolean") {
+    return { error: "Informe se a loja fica aberta ou fechada." };
+  }
+  const closedMessage =
+    cleanString(raw.closedMessage, STORE_CLOSED_MESSAGE_MAX) || DEFAULT_CLOSED_MESSAGE;
+  if (/[<>\u0000-]/.test(closedMessage)) {
+    return { error: `Mensagem de loja fechada inválida (até ${STORE_CLOSED_MESSAGE_MAX} caracteres, sem HTML).` };
+  }
+  return { status: { open: raw.open, closedMessage } };
+}
+
+async function readStoreStatus(): Promise<{ status: StoreStatus; available: boolean }> {
+  if (!supabaseAdmin) return { status: DEFAULT_STORE_STATUS, available: false };
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("store_settings").select("value").eq("key", STORE_STATUS_KEY).maybeSingle();
+    if (error) throw error;
+    if (!data) return { status: DEFAULT_STORE_STATUS, available: true };
+    const parsed = parseStoreStatus(data.value);
+    if ("error" in parsed) {
+      console.error("store_settings.store_status inválido:", parsed.error);
+      return { status: DEFAULT_STORE_STATUS, available: true };
+    }
+    return { status: parsed.status, available: true };
+  } catch (err) {
+    if (!isMissingStoreSettingsTable(err)) console.error("Erro ao ler store_status:", err);
+    return { status: DEFAULT_STORE_STATUS, available: false };
+  }
+}
+
 // Público: só o que é exibido (faixa desligada = text null; WhatsApp
 // removido = whatsappNumber null e o botão/link some da loja).
 app.get("/api/store-settings", rateLimit(60, "store-settings"), async (_req, res) => {
-  const [{ settings, available }, whatsapp, delivery, receiving, holiday] = await Promise.all([
+  const [{ settings, available }, whatsapp, delivery, receiving, holiday, storeStatus] = await Promise.all([
     readShippingBanner(),
     readWhatsappNumber(),
     readDeliverySettings(),
     readReceivingAccount(),
     readHolidayNotice(),
+    readStoreStatus(),
   ]);
   return res.json({
+    storeStatus: storeStatus.status,
     holidayNotice: holidayNoticePublic(holiday.notice),
     receivingPix: receivingPixPublic(receiving.account),
     shippingBanner: shippingBannerPayload(settings, delivery.options),
@@ -1280,15 +1340,17 @@ app.get("/api/store-settings", rateLimit(60, "store-settings"), async (_req, res
 
 // Admin: configuração completa para o painel de Configurações da loja.
 app.get("/api/admin/store-settings", ...staffOnly, rateLimit(60, "admin-store-settings"), async (req, res) => {
-  const [{ settings, available }, whatsapp, printer, delivery, receiving, holiday] = await Promise.all([
+  const [{ settings, available }, whatsapp, printer, delivery, receiving, holiday, storeStatus] = await Promise.all([
     readShippingBanner(),
     readWhatsappNumber(),
     readPrinterSettings(),
     readDeliverySettings(),
     readReceivingAccount(),
     readHolidayNotice(),
+    readStoreStatus(),
   ]);
   return res.json({
+    storeStatus: storeStatus.status,
     holidayNotice: holiday.notice,
     // Dados bancários completos só para o administrador.
     receivingAccount: req.staffRole === "admin" ? receiving.account : null,
@@ -1309,7 +1371,8 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
   const hasDelivery = body.deliveryOptions !== undefined;
   const hasReceiving = body.receivingAccount !== undefined;
   const hasHoliday = body.holidayNotice !== undefined;
-  if (!hasBanner && !hasWhatsapp && !hasPrinter && !hasDelivery && !hasReceiving && !hasHoliday) {
+  const hasStoreStatus = body.storeStatus !== undefined;
+  if (!hasBanner && !hasWhatsapp && !hasPrinter && !hasDelivery && !hasReceiving && !hasHoliday && !hasStoreStatus) {
     return res.status(400).json({ error: "Nada para salvar nas configurações da loja." });
   }
   const parsedBanner = hasBanner
@@ -1335,6 +1398,10 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
   const parsedHoliday = hasHoliday ? parseHolidayNotice(body.holidayNotice) : null;
   if (parsedHoliday && "error" in parsedHoliday) {
     return res.status(400).json({ error: parsedHoliday.error });
+  }
+  const parsedStoreStatus = hasStoreStatus ? parseStoreStatus(body.storeStatus) : null;
+  if (parsedStoreStatus && "error" in parsedStoreStatus) {
+    return res.status(400).json({ error: parsedStoreStatus.error });
   }
   const parsedDelivery = hasDelivery ? parseDeliverySettings(body.deliveryOptions) : null;
   if (parsedDelivery && "error" in parsedDelivery) {
@@ -1383,6 +1450,14 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
         updated_by: req.authUser!.id,
       });
     }
+    if (parsedStoreStatus && "status" in parsedStoreStatus) {
+      rows.push({
+        key: STORE_STATUS_KEY,
+        value: parsedStoreStatus.status,
+        updated_at: now,
+        updated_by: req.authUser!.id,
+      });
+    }
     if (parsedDelivery && "settings" in parsedDelivery) {
       rows.push({
         key: DELIVERY_OPTIONS_KEY,
@@ -1395,15 +1470,17 @@ app.put("/api/admin/store-settings", ...adminOnly, rateLimit(30, "admin-store-se
       .from("store_settings")
       .upsert(rows, { onConflict: "key" });
     if (error) throw error;
-    const [{ settings }, whatsapp, printer, delivery, receiving, holiday] = await Promise.all([
+    const [{ settings }, whatsapp, printer, delivery, receiving, holiday, storeStatus] = await Promise.all([
       readShippingBanner(),
       readWhatsappNumber(),
       readPrinterSettings(),
       readDeliverySettings(),
       readReceivingAccount(),
       readHolidayNotice(),
+      readStoreStatus(),
     ]);
     return res.json({
+      storeStatus: storeStatus.status,
       holidayNotice: holiday.notice,
       receivingAccount: receiving.account,
       receivingPix: receivingPixPublic(receiving.account),
@@ -1870,6 +1947,16 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
         error: `A opção ${delivery.label} está indisponível no momento. Escolha outra forma de entrega.`,
       });
     }
+    // Loja fechada: pedido direto do site é recusado aqui no servidor;
+    // Mercado Livre/iFood são aceitos e entregues na reabertura.
+    const { status: storeStatus } = await readStoreStatus();
+    const marketplaceHold = !storeStatus.open && isMarketplaceDelivery(delivery.id);
+    if (!storeStatus.open && !marketplaceHold) {
+      return res.status(409).json({
+        error: `Loja fechada no momento. ${storeStatus.closedMessage}`,
+        code: "STORE_CLOSED",
+      });
+    }
     // PIX sem Mercado Pago configurado: recusar ANTES de criar o pedido
     // (nada de QR fictício). O cliente pode escolher pagar na entrega.
     if (paymentMethod === "PIX" && !req.authUser!.email) {
@@ -1914,6 +2001,7 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
     const orderNote = cleanString(body.note ?? body.observacao, 500) || "";
     const address = {
       origin: "site" as const,
+      ...(marketplaceHold ? { marketplaceHold: true } : {}),
       ...(pixManual ? { pixManual: true } : {}),
       deliveryOptionId: delivery.id,
       cpfOnInvoice: cpfParsed.cpfOnInvoice,
@@ -2292,7 +2380,7 @@ app.post(
           );
       if (!delivery) {
         return res.status(400).json({
-          error: "Opção de entrega inválida. Escolha Balcão, Retirada, Entrega Local, Mercado Livre, Shopee, Expresso ou Transportadora.",
+          error: "Opção de entrega inválida. Escolha Balcão, Retirada, Entrega Local, Mercado Livre, Shopee, iFood, Expresso ou Transportadora.",
         });
       }
       if (!delivery.enabled) {
@@ -2337,6 +2425,11 @@ app.post(
       }
 
       const addressRaw = isRecord(body.address) ? body.address : {};
+      // Equipe cadastra mesmo com a loja fechada; marketplace entra com
+      // a flag de entregar só quando a loja reabrir.
+      const { status: manualStoreStatus } = await readStoreStatus();
+      const manualMarketplaceHold =
+        !manualStoreStatus.open && isMarketplaceDelivery(delivery.id);
       const address = {
         street: cleanString(addressRaw.street ?? body.street, 200) || "",
         number:
@@ -2356,6 +2449,7 @@ app.post(
         channel: isDelivery ? "delivery" : "balcao",
         deliveryOptionId: delivery.id,
         manual: true,
+        ...(manualMarketplaceHold ? { marketplaceHold: true } : {}),
         origin: "loja" as const,
         cpfOnInvoice: cpfParsed.cpfOnInvoice,
         ...(cpfParsed.cpf ? { cpf: cpfParsed.cpf } : {}),
@@ -3282,11 +3376,16 @@ app.post("/api/chat", rateLimit(10, "chat"), async (req, res) => {
   if (aiClient) {
     try {
       const whatsapp = await readWhatsappNumber();
+      const { status: chatStoreStatus } = await readStoreStatus();
+      const storeStatusLine = chatStoreStatus.open
+        ? `- A loja está ABERTA no momento para pedidos pelo site.`
+        : `- A loja está FECHADA no momento. Mensagem oficial: "${chatStoreStatus.closedMessage}" Pedidos pelo Mercado Livre e iFood são aceitos e entregues quando a loja reabrir; pedido direto pelo site fica bloqueado até reabrir. Não invente horário de reabertura.`;
       const whatsappLine = whatsapp.number
         ? `- WhatsApp oficial da loja: ${formatWhatsappDisplay(whatsapp.number)} (https://wa.me/${whatsapp.number}). Pode passar esse número quando pedirem contato; nunca invente outro telefone, endereço ou horário.`
         : `- A loja não publica WhatsApp no momento: não invente telefone, endereço ou horário.`;
       const systemInstruction = `Você é o Capitão Capião, a capivara mascote e assistente virtual da Capitão Embalagens, loja de artigos de papelaria e embalagens.
 ${whatsappLine}
+${storeStatusLine}
 
 Seu tom é extremamente acolhedor, profissional, alegre e ligeiramente carismático (você pode fazer trocadilhos saudáveis com capivaras ou papelaria de vez em quando, mas sempre focando em resolver o problema do cliente de maneira clara, objetiva e em português do Brasil).
 
@@ -3343,8 +3442,12 @@ Responda à mensagem do usuário respeitando este contexto de forma concisa (má
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "");
+  const { status: fallbackStoreStatus } = await readStoreStatus();
   reply =
     "Posso ajudar com produtos do catálogo, entrega, pagamento, cupom e cashback. Confira produtos, preços e estoque na busca da loja — se um item não aparecer, ele ainda não está cadastrado para venda.";
+  if (!fallbackStoreStatus.open && /(horario|abert|fechad|funciona|atendendo|pedido|comprar|entrega)/.test(txt)) {
+    reply = `A loja está fechada no momento. ${fallbackStoreStatus.closedMessage}`;
+  } else
   if (/(^|\b)(oi|ola|bom dia|boa tarde|boa noite)\b/.test(txt)) {
     reply =
       "Olá! Seja bem-vindo à Capitão Embalagens. Pergunte sobre produtos, entrega, pagamento, cupom ou cashback que eu te ajudo.";

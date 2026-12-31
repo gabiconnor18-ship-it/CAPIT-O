@@ -1,8 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
 import type { Session, User as AuthUser } from "@supabase/supabase-js";
-import type { Coupon, Product, Order, User, ShippingBannerSettings, PrinterSettings, DeliveryOption, Courier, CourierVehicleType, ReceivingAccount, ReceivingPixPublic, HolidayNotice } from "./types";
+import type { Coupon, Product, Order, User, ShippingBannerSettings, PrinterSettings, DeliveryOption, Courier, CourierVehicleType, ReceivingAccount, ReceivingPixPublic, HolidayNotice, StoreStatus } from "./types";
 import { DEFAULT_PRINTER_SETTINGS } from "./types";
-import { DEFAULT_SHIPPING_BANNER, DEFAULT_DELIVERY_OPTIONS, DEFAULT_RECEIVING_ACCOUNT, DEFAULT_HOLIDAY_NOTICE } from "./types";
+import { DEFAULT_SHIPPING_BANNER, DEFAULT_DELIVERY_OPTIONS, DEFAULT_RECEIVING_ACCOUNT, DEFAULT_HOLIDAY_NOTICE, DEFAULT_STORE_STATUS } from "./types";
 import { STORE_WHATSAPP_NUMBER } from "./storeContact";
 
 // ----------------------------------------------------
@@ -566,6 +566,7 @@ function normalizeShippingBanner(raw: any): ShippingBannerSettings {
 }
 
 export interface StoreSettingsData {
+  storeStatus: StoreStatus;
   /** Aviso de funcionamento: público só recebe quando ativo; admin recebe completo. */
   holidayNotice: HolidayNotice | null;
   shippingBanner: ShippingBannerSettings;
@@ -620,6 +621,7 @@ function normalizeDeliveryOptions(raw: any): DeliveryOption[] {
         fee: Number.isFinite(fee) && fee >= 0 ? fee : def.fee,
         enabled: o.enabled !== false,
         requiresAddress: typeof o.requiresAddress === "boolean" ? o.requiresAddress : def.requiresAddress,
+        marketplace: typeof o.marketplace === "boolean" ? o.marketplace : def.marketplace,
       };
     });
 }
@@ -641,6 +643,18 @@ function normalizeHolidayNotice(raw: any, isAdminPayload: boolean): HolidayNotic
   return { enabled, text: raw.text.trim().slice(0, 220), expiresAt };
 }
 
+function normalizeStoreStatus(raw: any): StoreStatus {
+  if (!raw || typeof raw !== "object" || typeof raw.open !== "boolean") {
+    return DEFAULT_STORE_STATUS;
+  }
+  return {
+    open: raw.open,
+    closedMessage: typeof raw.closedMessage === "string" && raw.closedMessage.trim()
+      ? raw.closedMessage.trim().slice(0, 220)
+      : DEFAULT_STORE_STATUS.closedMessage,
+  };
+}
+
 function normalizeStoreSettings(data: any, isAdminPayload = false): StoreSettingsData {
   // Servidor antigo sem o campo: mantém o número padrão da loja.
   const hasField = data && "whatsappNumber" in data;
@@ -650,6 +664,7 @@ function normalizeStoreSettings(data: any, isAdminPayload = false): StoreSetting
         : null)
     : STORE_WHATSAPP_NUMBER;
   return {
+    storeStatus: normalizeStoreStatus(data?.storeStatus),
     holidayNotice: normalizeHolidayNotice(data?.holidayNotice, isAdminPayload),
     shippingBanner: normalizeShippingBanner(data?.shippingBanner),
     deliveryOptions: normalizeDeliveryOptions(data?.deliveryOptions),
@@ -694,6 +709,7 @@ export async function clientAdminUpdateStoreSettings(settings: {
   deliveryOptions?: { id: string; fee: number; enabled: boolean }[];
   receivingAccount?: ReceivingAccount;
   holidayNotice?: HolidayNotice;
+  storeStatus?: StoreStatus;
 }): Promise<StoreSettingsData> {
   const data = await safeFetchJson("/api/admin/store-settings", {
     method: "PUT",

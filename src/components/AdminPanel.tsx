@@ -13,9 +13,9 @@ import {
   clientAdminChatReply, clientAdminChatMarkRead,
   clientAdminGetStoreSettings, clientAdminUpdateStoreSettings,
 } from '../supabase';
-import { Product, Order, CATEGORIES, DEFAULT_PRINTER_SETTINGS, DEFAULT_DELIVERY_OPTIONS, DEFAULT_RECEIVING_ACCOUNT, DEFAULT_HOLIDAY_NOTICE } from '../types';
+import { Product, Order, CATEGORIES, DEFAULT_PRINTER_SETTINGS, DEFAULT_DELIVERY_OPTIONS, DEFAULT_RECEIVING_ACCOUNT, DEFAULT_HOLIDAY_NOTICE, DEFAULT_STORE_STATUS } from '../types';
 import type { DeliveryOption } from '../types';
-import type { PrinterSettings, ReceivingAccount, HolidayNotice } from '../types';
+import type { PrinterSettings, ReceivingAccount, HolidayNotice, StoreStatus } from '../types';
 import {
   Home, MonitorSmartphone, History, CircleDollarSign, FileBarChart, Wallet,
   Package, Boxes, CheckCircle2, Clock, FileText, Pencil, Plus, Trash2, X,
@@ -212,6 +212,7 @@ const deliveryIcon = (o: Order) => {
   const cls = "w-3 h-3 inline -mt-0.5";
   if (label.includes('mercado livre')) return <span className="inline-block w-2.5 h-2.5 rounded-full bg-yellow-300 align-middle" aria-hidden="true" />;
   if (label.includes('shopee')) return <span className="inline-block w-2.5 h-2.5 rounded-full bg-orange-400 align-middle" aria-hidden="true" />;
+  if (label.includes('ifood')) return <span className="inline-block w-2.5 h-2.5 rounded-full bg-red-500 align-middle" aria-hidden="true" />;
   if (label.includes('expresso')) return <Zap className={cls} aria-hidden="true" />;
   if (label.includes('transportadora')) return <Truck className={cls} aria-hidden="true" />;
   if (label.includes('entrega local') || label === 'entrega') return <Bike className={cls} aria-hidden="true" />;
@@ -247,6 +248,12 @@ const OriginBadge: React.FC<{ order: Order }> = ({ order }) => {
     </span>
   );
 };
+const MarketplaceHoldBadge: React.FC<{ order: Order }> = ({ order }) =>
+  order.address?.marketplaceHold ? (
+    <span className="bg-red-600 text-white text-[9px] font-black px-1.5 py-0.5 rounded uppercase">
+      Marketplace — entregar quando a loja abrir
+    </span>
+  ) : null;
 const cpfLine = (o: Order) =>
   o.address?.cpfOnInvoice && o.address?.cpf
     ? `CPF NA NOTA: ${formatCpf(o.address.cpf)}`
@@ -785,6 +792,11 @@ function PrintCouponArea({ order, settings }: { order: Order | null; settings: P
           {` (${COURIER_VEHICLE_LABEL[o.address.courier.vehicleType] || 'Moto'})`}
         </div>
       )}
+      {o.address?.marketplaceHold && (
+        <div style={{ fontWeight: 900, fontSize: fontSize + 2, border: '3px solid #000', padding: '1.5mm', margin: '2mm 0', textAlign: 'center' }}>
+          MARKETPLACE — ENTREGAR QUANDO A LOJA ABRIR
+        </div>
+      )}
       {o.status === 'Cancelado' && (
         <div style={{ fontWeight: 900, border: '2px solid #000', padding: '1.5mm', margin: '2mm 0', textAlign: 'center' }}>
            PEDIDO CANCELADO{o.address?.cancelReason ? ` — ${o.address.cancelReason}` : ''}
@@ -907,6 +919,7 @@ function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPix
   // Formulário de novo pedido: null = fechado; senão o tipo escolhido.
   const [formChannel, setFormChannel] = useState<'balcao' | 'delivery' | null>(null);
   const [success, setSuccess] = useState('');
+  const { storeStatus } = useApp();
 
   const refresh = async () => {
     setRefreshing(true);
@@ -972,6 +985,15 @@ function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPix
         <p className="text-[11px] text-gray-400 max-w-6xl mx-auto">
           Toque em Balcão ou Delivery para cadastrar um pedido novo e adicionar os produtos.
         </p>
+        {!storeStatus.open && (
+          <div className="max-w-6xl mx-auto bg-red-600/20 border border-red-400/60 text-red-100 rounded-2xl px-4 py-3 flex gap-2" role="alert">
+            <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <p className="text-sm font-bold">
+              Loja fechada para o cliente. Pedido manual da equipe continua funcionando;
+              Mercado Livre/iFood entram para entregar quando a loja abrir.
+            </p>
+          </div>
+        )}
         {products.length === 0 && (
           <div className="max-w-6xl mx-auto bg-amber-500/15 border border-amber-400/50 text-amber-100 rounded-2xl px-4 py-3 flex flex-wrap items-center gap-3">
             <AlertTriangle className="w-5 h-5 shrink-0 text-amber-300" />
@@ -1754,6 +1776,7 @@ const OrderCard: React.FC<{
             <span className="font-black text-gray-900">{orderNumber(order)}</span>
             <OriginBadge order={order} />
             <DeliveryBadge order={order} />
+            <MarketplaceHoldBadge order={order} />
             <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${statusBadge[order.status]}`}>{STATUS_LABEL[order.status] === 'Pedido na Fila' ? 'Preparando' : STATUS_LABEL[order.status]}</span>
             {order.paymentMethod === 'PIX' && (
               <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${order.pixConfirmed ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
@@ -1974,6 +1997,7 @@ function HistoryModule({ orders, period, setPeriod, stats, onPrintOrder, cancelO
                       <span className="font-black text-gray-900">{orderNumber(o)}</span>
                       <OriginBadge order={o} />
                       <DeliveryBadge order={o} />
+                      <MarketplaceHoldBadge order={o} />
                       <span className="bg-gray-100 text-gray-600 text-[9px] font-black px-1.5 py-0.5 rounded uppercase">{STATUS_LABEL[o.status]}</span>
                     </div>
                     {(customerName(o) || customerPhone(o)) && (
@@ -2877,6 +2901,10 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
   const [savingHoliday, setSavingHoliday] = useState(false);
   const [holidayError, setHolidayError] = useState('');
   const [holidaySuccess, setHolidaySuccess] = useState('');
+  const [storeStatus, setStoreStatusState] = useState<StoreStatus>(DEFAULT_STORE_STATUS);
+  const [savingStoreStatus, setSavingStoreStatus] = useState(false);
+  const [storeStatusError, setStoreStatusError] = useState('');
+  const [storeStatusSuccess, setStoreStatusSuccess] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -2898,6 +2926,7 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
         if (data.deliveryOptions.length > 0) setDeliveryOpts(data.deliveryOptions);
         if (data.receivingAccount) setReceiving(data.receivingAccount);
         if (data.holidayNotice) setHoliday(data.holidayNotice);
+        setStoreStatusState(data.storeStatus);
       })
       .catch(err => { if (!cancelled) setError(err?.message || 'Não foi possível carregar as configurações.'); })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -3020,6 +3049,26 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
     }
   };
 
+  const saveStoreStatus = async (next: StoreStatus) => {
+    setStoreStatusError(''); setStoreStatusSuccess('');
+    setSavingStoreStatus(true);
+    try {
+      const data = await clientAdminUpdateStoreSettings({
+        storeStatus: { open: next.open, closedMessage: next.closedMessage.trim() },
+      });
+      setAvailable(data.available);
+      setStoreStatusState(data.storeStatus);
+      await refreshStoreSettings();
+      setStoreStatusSuccess(data.storeStatus.open
+        ? 'Loja aberta: o cliente já consegue finalizar pedidos pelo site.'
+        : 'Loja fechada: pedido direto pelo site bloqueado; Mercado Livre e iFood continuam aceitos para entregar na reabertura.');
+    } catch (err: any) {
+      setStoreStatusError(err?.message || 'Não foi possível salvar o status da loja.');
+    } finally {
+      setSavingStoreStatus(false);
+    }
+  };
+
   const saveHoliday = async () => {
     setHolidayError(''); setHolidaySuccess('');
     if (holiday.enabled && !holiday.text.trim()) {
@@ -3050,6 +3099,57 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
 
   return (
     <div className="space-y-4">
+      <div className={cardClass}>
+        <h3 className="text-sm font-extrabold text-gray-900 flex items-center gap-2">
+          <Store className={`w-4 h-4 ${storeStatus.open ? 'text-emerald-600' : 'text-red-600'}`} /> Loja aberta / fechada
+        </h3>
+        <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+          Interruptor geral da loja. <strong>Fechada</strong>: o cliente vê o aviso,
+          monta o carrinho, mas <strong>não finaliza pedido direto pelo site</strong>
+          (retirada, balcão, entrega local, Shopee, expresso e transportadora).
+          <strong> Mercado Livre e iFood continuam aceitos</strong> e a separação/entrega
+          acontece quando a loja reabrir. Pedido manual da equipe no PDV continua funcionando.
+        </p>
+        <label className="mt-4 flex items-center justify-between gap-4 rounded-xl border border-gray-200 p-4 cursor-pointer">
+          <span>
+            <span className="block text-sm font-extrabold text-gray-900">
+              {storeStatus.open ? 'Loja aberta' : 'Loja fechada'}
+            </span>
+            <span className="block text-xs text-gray-500 mt-0.5">
+              {storeStatus.open
+                ? 'Ligada: pedidos pelo site funcionando normalmente.'
+                : 'Desligada: só Mercado Livre e iFood entram, para entregar na reabertura.'}
+            </span>
+          </span>
+          <input type="checkbox" checked={storeStatus.open} disabled={savingStoreStatus || !available}
+            onChange={e => {
+              const next = { ...storeStatus, open: e.target.checked };
+              setStoreStatusState(next);
+              void saveStoreStatus(next);
+            }}
+            className="h-6 w-6 shrink-0 accent-emerald-600 cursor-pointer"
+            aria-label="Loja aberta" />
+        </label>
+        <label className="block mt-4">
+          <span className="text-[11px] uppercase font-extrabold text-gray-400 tracking-wider">Mensagem quando fechada</span>
+          <input value={storeStatus.closedMessage} maxLength={220}
+            onChange={e => setStoreStatusState(prev => ({ ...prev, closedMessage: e.target.value }))}
+            className={`${inputClass} mt-1`} aria-label="Mensagem de loja fechada" />
+        </label>
+        {!storeStatus.open && (
+          <div className="mt-4 flex items-center justify-center gap-2 rounded-xl bg-red-600 px-3 py-2 text-center text-[11px] sm:text-xs font-extrabold text-white">
+            <Store className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Loja fechada no momento. {storeStatus.closedMessage.trim()}</span>
+          </div>
+        )}
+        {storeStatusError && <p className="mt-4 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-bold text-red-700">{storeStatusError}</p>}
+        {storeStatusSuccess && <p className="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-bold text-emerald-700">{storeStatusSuccess}</p>}
+        <button type="button" onClick={() => void saveStoreStatus(storeStatus)} disabled={savingStoreStatus || !available}
+          className="mt-5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-extrabold px-6 py-3 rounded-xl text-sm cursor-pointer transition-colors">
+          {savingStoreStatus ? 'Salvando…' : 'Salvar status da loja'}
+        </button>
+      </div>
+
       <div className={cardClass}>
         <h3 className="text-sm font-extrabold text-gray-900 flex items-center gap-2">
           <CalendarClock className="w-4 h-4 text-amber-500" /> Aviso de funcionamento (feriado)
@@ -3195,7 +3295,7 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
         <p className="text-xs text-gray-500 mt-1 leading-relaxed">
           Opções que o cliente escolhe no checkout e a equipe escolhe no PDV:
           <strong> Retirada na Loja, Balcão, Entrega Local, Mercado Livre, Shopee,
-          Expresso e Transportadora</strong>. Ajuste a <strong>taxa</strong> de cada uma
+          iFood, Expresso e Transportadora</strong>. Ajuste a <strong>taxa</strong> de cada uma
           e <strong>ligue/desligue</strong> as que não usa. O servidor cobra exatamente
           a taxa daqui — o cliente não consegue alterar o valor. Retirada e Balcão
           não pedem endereço; as demais pedem endereço completo.

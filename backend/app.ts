@@ -348,10 +348,10 @@ function parseCpfOnInvoice(
 // que fica gravado no pedido (delivery_option) e sai na comanda.
 type DeliveryOptionId =
   | "retirada" | "balcao" | "entrega_local" | "mercado_livre"
-  | "shopee" | "ifood" | "expresso" | "transportadora";
+  | "shopee" | "expresso" | "transportadora";
 
 /** Marketplace aceito mesmo com a loja fechada (entrega só na reabertura). */
-const MARKETPLACE_DELIVERY_IDS: DeliveryOptionId[] = ["mercado_livre", "ifood"];
+const MARKETPLACE_DELIVERY_IDS: DeliveryOptionId[] = ["mercado_livre"];
 const isMarketplaceDelivery = (id: DeliveryOptionId) =>
   MARKETPLACE_DELIVERY_IDS.includes(id);
 
@@ -369,7 +369,6 @@ const DELIVERY_OPTION_DEFS: DeliveryOptionDef[] = [
   { id: "entrega_local", label: "Entrega Local", desc: "Entrega feita pela própria loja na região", defaultFee: 10, requiresAddress: true },
   { id: "mercado_livre", label: "Mercado Livre", desc: "Envio pelo Mercado Livre (Mercado Envios)", defaultFee: 19.9, requiresAddress: true },
   { id: "shopee", label: "Shopee", desc: "Envio pela Shopee (Shopee Xpress)", defaultFee: 19.9, requiresAddress: true },
-  { id: "ifood", label: "iFood", desc: "Pedido pelo iFood, entregue pela loja", defaultFee: 19.9, requiresAddress: true },
   { id: "expresso", label: "Expresso", desc: "Envio expresso, prazo confirmado pela loja", defaultFee: 29.9, requiresAddress: true },
   { id: "transportadora", label: "Transportadora", desc: "Envio por transportadora, prazo confirmado pela loja", defaultFee: 19.9, requiresAddress: true },
 ];
@@ -423,6 +422,10 @@ function parseDeliverySettings(
   for (const entry of raw) {
     if (!isRecord(entry)) return { error: "Configuração de entrega inválida." };
     const def = DELIVERY_OPTION_DEFS.find(d => d.id === entry.id);
+    // Configuração salva antiga pode trazer opção já removida da loja
+    // (ex.: canal que o dono deixou de usar): ignora em vez de invalidar
+    // tudo e ela nunca volta a ser oferecida.
+    if (!def && entry.id === "ifood") continue;
     if (!def || seen.has(def.id)) {
       return { error: "Opção de entrega desconhecida ou repetida." };
     }
@@ -436,7 +439,7 @@ function parseDeliverySettings(
     }
     settings.push({ id: def.id, fee: round2(fee), enabled: entry.enabled });
   }
-  // Configuração antiga pode não ter opção nova (ex.: iFood): completa
+  // Configuração antiga pode não ter opção nova: completa
   // com o padrão em vez de invalidar tudo que o admin já configurou.
   for (const def of DELIVERY_OPTION_DEFS) {
     if (!seen.has(def.id)) {
@@ -1271,14 +1274,14 @@ function holidayNoticePublic(n: HolidayNotice) {
 // ---------------------------------------------------------------------------
 // Loja aberta/fechada (store_settings.store_status) — interruptor do admin.
 // Padrão: ABERTA. Fechada: checkout direto do site é recusado no servidor;
-// Mercado Livre e iFood continuam aceitos, com separação/entrega só quando
+// Mercado Livre continua aceito, com separação/entrega só quando
 // a loja reabrir (flag marketplaceHold no pedido). Pedido manual da equipe
 // no PDV continua funcionando (equipe decide). Sem SQL novo.
 // ---------------------------------------------------------------------------
 const STORE_STATUS_KEY = "store_status";
 const STORE_CLOSED_MESSAGE_MAX = 220;
 const DEFAULT_CLOSED_MESSAGE =
-  "Estamos fechados no momento. Pedidos pelo Mercado Livre e iFood são aceitos e entregues quando a loja reabrir.";
+  "Estamos fechados no momento. Pedidos pelo Mercado Livre são aceitos e entregues quando a loja reabrir.";
 
 interface StoreStatus { open: boolean; closedMessage: string; }
 const DEFAULT_STORE_STATUS: StoreStatus = { open: true, closedMessage: DEFAULT_CLOSED_MESSAGE };
@@ -1288,8 +1291,13 @@ function parseStoreStatus(raw: unknown): { status: StoreStatus } | { error: stri
   if (typeof raw.open !== "boolean") {
     return { error: "Informe se a loja fica aberta ou fechada." };
   }
-  const closedMessage =
+  const savedMessage =
     cleanString(raw.closedMessage, STORE_CLOSED_MESSAGE_MAX) || DEFAULT_CLOSED_MESSAGE;
+  // Mensagem salva antiga citando canal removido volta ao padrão atual,
+  // para o cliente nunca ver opção que a loja não usa mais.
+  const closedMessage = /ifood/i.test(savedMessage)
+    ? DEFAULT_CLOSED_MESSAGE
+    : savedMessage;
   if (/[<>\u0000-]/.test(closedMessage)) {
     return { error: `Mensagem de loja fechada inválida (até ${STORE_CLOSED_MESSAGE_MAX} caracteres, sem HTML).` };
   }
@@ -1948,7 +1956,7 @@ app.post("/api/orders", rateLimit(30, "create-order"), ...authenticated, async (
       });
     }
     // Loja fechada: pedido direto do site é recusado aqui no servidor;
-    // Mercado Livre/iFood são aceitos e entregues na reabertura.
+    // Mercado Livre é aceito e entregue na reabertura.
     const { status: storeStatus } = await readStoreStatus();
     const marketplaceHold = !storeStatus.open && isMarketplaceDelivery(delivery.id);
     if (!storeStatus.open && !marketplaceHold) {
@@ -2380,7 +2388,7 @@ app.post(
           );
       if (!delivery) {
         return res.status(400).json({
-          error: "Opção de entrega inválida. Escolha Balcão, Retirada, Entrega Local, Mercado Livre, Shopee, iFood, Expresso ou Transportadora.",
+          error: "Opção de entrega inválida. Escolha Balcão, Retirada, Entrega Local, Mercado Livre, Shopee, Expresso ou Transportadora.",
         });
       }
       if (!delivery.enabled) {
@@ -3379,7 +3387,7 @@ app.post("/api/chat", rateLimit(10, "chat"), async (req, res) => {
       const { status: chatStoreStatus } = await readStoreStatus();
       const storeStatusLine = chatStoreStatus.open
         ? `- A loja está ABERTA no momento para pedidos pelo site.`
-        : `- A loja está FECHADA no momento. Mensagem oficial: "${chatStoreStatus.closedMessage}" Pedidos pelo Mercado Livre e iFood são aceitos e entregues quando a loja reabrir; pedido direto pelo site fica bloqueado até reabrir. Não invente horário de reabertura.`;
+        : `- A loja está FECHADA no momento. Mensagem oficial: "${chatStoreStatus.closedMessage}" Pedidos pelo Mercado Livre são aceitos e entregues quando a loja reabrir; pedido direto pelo site fica bloqueado até reabrir. Não invente horário de reabertura.`;
       const whatsappLine = whatsapp.number
         ? `- WhatsApp oficial da loja: ${formatWhatsappDisplay(whatsapp.number)} (https://wa.me/${whatsapp.number}). Pode passar esse número quando pedirem contato; nunca invente outro telefone, endereço ou horário.`
         : `- A loja não publica WhatsApp no momento: não invente telefone, endereço ou horário.`;

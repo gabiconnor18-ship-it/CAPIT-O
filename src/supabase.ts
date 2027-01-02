@@ -647,11 +647,15 @@ function normalizeStoreStatus(raw: any): StoreStatus {
   if (!raw || typeof raw !== "object" || typeof raw.open !== "boolean") {
     return DEFAULT_STORE_STATUS;
   }
+  const savedMessage = typeof raw.closedMessage === "string" && raw.closedMessage.trim()
+    ? raw.closedMessage.trim().slice(0, 220)
+    : DEFAULT_STORE_STATUS.closedMessage;
   return {
     open: raw.open,
-    closedMessage: typeof raw.closedMessage === "string" && raw.closedMessage.trim()
-      ? raw.closedMessage.trim().slice(0, 220)
-      : DEFAULT_STORE_STATUS.closedMessage,
+    // Mensagem antiga citando canal removido volta ao padrão atual.
+    closedMessage: /ifood/i.test(savedMessage)
+      ? DEFAULT_STORE_STATUS.closedMessage
+      : savedMessage,
   };
 }
 

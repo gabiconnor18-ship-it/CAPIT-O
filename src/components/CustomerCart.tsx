@@ -117,7 +117,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
     }
   }, [deliveryOptions, deliveryOption]);
 
-  // Loja fechada: só Mercado Livre/iFood finalizam; troca a seleção
+  // Loja fechada: só Mercado Livre finaliza; troca a seleção
   // bloqueada pela primeira opção marketplace ligada, se houver.
   useEffect(() => {
     if (!storeClosed) return;
@@ -245,7 +245,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
   const handleFinalizeOrder = async () => {
     setOrderError("");
     if (blockedByClosedStore) {
-      setOrderError(`Loja fechada no momento. ${storeStatus.closedMessage} Escolha Mercado Livre ou iFood para o pedido ser aceito e entregue quando a loja reabrir.`);
+      setOrderError(`Loja fechada no momento. ${storeStatus.closedMessage} Escolha Mercado Livre para o pedido ser aceito e entregue quando a loja reabrir.`);
       return;
     }
     if (!isLogged) {
@@ -559,7 +559,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
                   </p>
                   <p className="text-xs text-red-700/90 dark:text-red-200/90 leading-relaxed">
                     {storeStatus.closedMessage} Você pode montar o carrinho normalmente.
-                    Pedidos pelo <strong>Mercado Livre</strong> ou <strong>iFood</strong> são
+                    Pedidos pelo <strong>Mercado Livre</strong> são
                     aceitos agora e a separação/entrega acontece quando a loja reabrir.
                   </p>
                 </div>
@@ -656,7 +656,7 @@ export const CustomerCart: React.FC<CustomerCartProps> = ({
 
                 <p className="text-[11px] text-gray-500 dark:text-gray-400">
                   Escolha como quer receber: retirada/balcão na loja ou envio por
-                  Entrega Local, Mercado Livre, Shopee, iFood, Expresso ou Transportadora.
+                  Entrega Local, Mercado Livre, Shopee, Expresso ou Transportadora.
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   {deliveryOptions.map(opt => {

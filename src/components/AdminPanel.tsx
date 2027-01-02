@@ -990,7 +990,7 @@ function PdvModule({ orders, products, refreshOrders, addManualOrder, confirmPix
             <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
             <p className="text-sm font-bold">
               Loja fechada para o cliente. Pedido manual da equipe continua funcionando;
-              Mercado Livre/iFood entram para entregar quando a loja abrir.
+              Mercado Livre entra para entregar quando a loja abrir.
             </p>
           </div>
         )}
@@ -3061,7 +3061,7 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
       await refreshStoreSettings();
       setStoreStatusSuccess(data.storeStatus.open
         ? 'Loja aberta: o cliente já consegue finalizar pedidos pelo site.'
-        : 'Loja fechada: pedido direto pelo site bloqueado; Mercado Livre e iFood continuam aceitos para entregar na reabertura.');
+        : 'Loja fechada: pedido direto pelo site bloqueado; Mercado Livre continua aceito para entregar na reabertura.');
     } catch (err: any) {
       setStoreStatusError(err?.message || 'Não foi possível salvar o status da loja.');
     } finally {
@@ -3107,7 +3107,7 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
           Interruptor geral da loja. <strong>Fechada</strong>: o cliente vê o aviso,
           monta o carrinho, mas <strong>não finaliza pedido direto pelo site</strong>
           (retirada, balcão, entrega local, Shopee, expresso e transportadora).
-          <strong> Mercado Livre e iFood continuam aceitos</strong> e a separação/entrega
+          <strong> Mercado Livre continua aceito</strong> e a separação/entrega
           acontece quando a loja reabrir. Pedido manual da equipe no PDV continua funcionando.
         </p>
         <label className="mt-4 flex items-center justify-between gap-4 rounded-xl border border-gray-200 p-4 cursor-pointer">
@@ -3118,7 +3118,7 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
             <span className="block text-xs text-gray-500 mt-0.5">
               {storeStatus.open
                 ? 'Ligada: pedidos pelo site funcionando normalmente.'
-                : 'Desligada: só Mercado Livre e iFood entram, para entregar na reabertura.'}
+                : 'Desligada: só Mercado Livre entra, para entregar na reabertura.'}
             </span>
           </span>
           <input type="checkbox" checked={storeStatus.open} disabled={savingStoreStatus || !available}
@@ -3295,7 +3295,7 @@ function SettingsModule({ printerSettings, onPrinterSettingsChange, onPrintTest 
         <p className="text-xs text-gray-500 mt-1 leading-relaxed">
           Opções que o cliente escolhe no checkout e a equipe escolhe no PDV:
           <strong> Retirada na Loja, Balcão, Entrega Local, Mercado Livre, Shopee,
-          iFood, Expresso e Transportadora</strong>. Ajuste a <strong>taxa</strong> de cada uma
+          Expresso e Transportadora</strong>. Ajuste a <strong>taxa</strong> de cada uma
           e <strong>ligue/desligue</strong> as que não usa. O servidor cobra exatamente
           a taxa daqui — o cliente não consegue alterar o valor. Retirada e Balcão
           não pedem endereço; as demais pedem endereço completo.
